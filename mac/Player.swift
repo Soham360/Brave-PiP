@@ -4,6 +4,8 @@ struct Frame: Decodable {
     let type: String
     let jpeg: Data?
     let paused: Bool?
+    let captions: Bool?
+    let captionsAvailable: Bool?
 }
 
 let maxFrameBytes = 512 * 1024
@@ -53,41 +55,6 @@ final class VideoView: NSImageView {
     }
 }
 
-final class ResizeGrip: NSView {
-    private var start = NSPoint.zero
-    private var original = NSRect.zero
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.withAlphaComponent(0.55).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
-        NSColor.white.setStroke()
-        let lines = NSBezierPath()
-        for inset in [CGFloat(5), 9, 13] {
-            lines.move(to: NSPoint(x: inset, y: 4))
-            lines.line(to: NSPoint(x: 19, y: 23 - inset))
-        }
-        lines.lineWidth = 1.5
-        lines.stroke()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let window else { return }
-        start = NSEvent.mouseLocation
-        original = window.frame
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window else { return }
-        let cursor = NSEvent.mouseLocation
-        let width = max(window.minSize.width, original.width + cursor.x - start.x)
-        let height = max(window.minSize.height, original.height + start.y - cursor.y)
-        window.setFrame(NSRect(x: original.minX, y: original.maxY - height,
-                               width: width, height: height), display: true)
-    }
-}
-
 final class HoverView: NSView {
     var hoverChanged: ((Bool) -> Void)?
     private var area: NSTrackingArea?
@@ -110,7 +77,8 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let imageView = VideoView()
     private let controlsBar = NSVisualEffectView()
     private var playbackButton: NSButton!
-    private var isPaused = false
+    private var captionsButton: NSButton!
+    private var videoAspect: CGSize = .zero
     private let floatingBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary
     ]
@@ -147,9 +115,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 try send("ready")
                 while let frame = try readFrame(from: .standardInput) {
                     if frame.type == "state" {
-                        if let paused = frame.paused {
-                            DispatchQueue.main.async { self.updatePlaybackButton(paused: paused) }
-                        }
+                        DispatchQueue.main.async { self.updateControls(from: frame) }
                         continue
                     }
                     guard let jpeg = frame.jpeg, let image = NSImage(data: jpeg) else { break }
@@ -166,10 +132,13 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func installControls() {
         let content = HoverView()
         playbackButton = makeButton("pause.fill", label: "Pause", action: #selector(togglePlayback))
+        captionsButton = makeButton("captions.bubble", label: "Turn captions on", action: #selector(toggleCaptions))
+        captionsButton.isEnabled = false
         let controls = NSStackView(views: [
             makeButton("gobackward.10", label: "Back 10 seconds", action: #selector(back)),
             playbackButton,
-            makeButton("goforward.10", label: "Forward 10 seconds", action: #selector(forward))
+            makeButton("goforward.10", label: "Forward 10 seconds", action: #selector(forward)),
+            captionsButton
         ])
         controls.spacing = 8
         controls.alignment = .centerY
@@ -181,20 +150,13 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bar.layer?.cornerRadius = 12
         bar.layer?.masksToBounds = true
         bar.isHidden = true
-        let grip = ResizeGrip()
-        grip.isHidden = true
-        grip.toolTip = "Drag to resize"
-        content.hoverChanged = { [weak bar, weak grip, weak content] isInside in
-            bar?.isHidden = !isInside
-            grip?.isHidden = !isInside || content?.window?.styleMask.contains(.fullScreen) == true
-        }
+        content.hoverChanged = { [weak bar] isInside in bar?.isHidden = !isInside }
 
         panel.contentView = content
         content.addSubview(imageView)
         content.addSubview(bar)
-        content.addSubview(grip)
         bar.addSubview(controls)
-        for view in [imageView, bar, controls, grip] {
+        for view in [imageView, bar, controls] {
             view.translatesAutoresizingMaskIntoConstraints = false
         }
         NSLayoutConstraint.activate([
@@ -202,10 +164,6 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
             imageView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             imageView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             imageView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            grip.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -4),
-            grip.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -4),
-            grip.widthAnchor.constraint(equalToConstant: 24),
-            grip.heightAnchor.constraint(equalToConstant: 24),
             bar.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             bar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
             controls.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
@@ -237,6 +195,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func back() { control("back-10") }
     @objc private func togglePlayback() { control("toggle") }
+    @objc private func toggleCaptions() { control("captions") }
     @objc private func forward() { control("forward-10") }
 
     @objc private func toggleFullScreen() {
@@ -256,22 +215,43 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
     }
 
-    private func updatePlaybackButton(paused: Bool) {
-        isPaused = paused
-        let label = isPaused ? "Play" : "Pause"
-        playbackButton.image = NSImage(systemSymbolName: isPaused ? "play.fill" : "pause.fill",
-                                       accessibilityDescription: label)
-        playbackButton.toolTip = label
-        playbackButton.setAccessibilityLabel(label)
+    private func updateControls(from frame: Frame) {
+        if let paused = frame.paused {
+            let label = paused ? "Play" : "Pause"
+            playbackButton.image = NSImage(systemSymbolName: paused ? "play.fill" : "pause.fill",
+                                           accessibilityDescription: label)
+            playbackButton.toolTip = label
+            playbackButton.setAccessibilityLabel(label)
+        }
+        if let captions = frame.captions {
+            let label = captions ? "Turn captions off" : "Turn captions on"
+            captionsButton.image = NSImage(systemSymbolName: captions ? "captions.bubble.fill" : "captions.bubble",
+                                           accessibilityDescription: label)
+            captionsButton.toolTip = label
+            captionsButton.setAccessibilityLabel(label)
+        }
+        if let available = frame.captionsAvailable {
+            captionsButton.isEnabled = available
+        }
     }
 
     private func show(_ image: NSImage) {
-        if imageView.image == nil {
-            let height = 400 * image.size.height / max(1, image.size.width)
-            panel.setContentSize(NSSize(width: 400, height: min(480, max(120, height))))
-            panel.orderFrontRegardless()
+        let first = imageView.image == nil
+        let pixelSize = image.size
+        if pixelSize != videoAspect, pixelSize.width > 0, pixelSize.height > 0 {
+            videoAspect = pixelSize
+            panel.contentAspectRatio = pixelSize
+            let aspect = pixelSize.width / pixelSize.height
+            panel.contentMinSize = NSSize(width: max(200, 100 * aspect),
+                                          height: max(100, 200 / aspect))
+            if !panel.styleMask.contains(.fullScreen) {
+                let width = first ? min(400, 420 * aspect) : panel.contentView?.bounds.width ?? 400
+                let constrained = max(width, panel.contentMinSize.width)
+                panel.setContentSize(NSSize(width: constrained, height: constrained / aspect))
+            }
         }
         imageView.image = image
+        if first { panel.orderFrontRegardless() }
     }
 
     func windowWillClose(_ notification: Notification) {

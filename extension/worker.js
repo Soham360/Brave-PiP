@@ -1,7 +1,7 @@
 const host = 'com.bravespacepip.player';
 let session;
 let starting = false;
-const commands = new Set(['ready', 'ack', 'toggle', 'back-10', 'forward-10']);
+const commands = new Set(['ready', 'ack', 'toggle', 'back-10', 'forward-10', 'captions']);
 const title = 'Start or stop floating YouTube video';
 
 async function badge(text, tooltip = title) {

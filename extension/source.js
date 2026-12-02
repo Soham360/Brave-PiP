@@ -10,12 +10,62 @@
   let encoding = false;
   let pending = 0;
   let callback;
-  let reportedPaused;
+  let reportedState;
+  const ccButton = document.querySelector('#movie_player .ytp-subtitles-button');
+  const captionObserver = new MutationObserver(() => {
+    reportState();
+    if (video.paused && video.readyState >= 2) paintFrame();
+  });
+  if (ccButton) {
+    captionObserver.observe(ccButton, { attributes: true, attributeFilter: ['aria-pressed', 'aria-disabled'] });
+  }
 
   function reportState() {
-    if (!active || reportedPaused === video.paused) return;
-    reportedPaused = video.paused;
-    port.postMessage({ type: 'state', paused: video.paused });
+    if (!active || !ready) return;
+    const paused = video.paused;
+    const captionsAvailable = Boolean(ccButton && !ccButton.disabled && ccButton.getAttribute('aria-disabled') !== 'true');
+    const captions = ccButton?.getAttribute('aria-pressed') === 'true';
+    const key = `${paused}/${captions}/${captionsAvailable}`;
+    if (key === reportedState) return;
+    reportedState = key;
+    port.postMessage({ type: 'state', paused, captions, captionsAvailable });
+  }
+
+  function drawCaptions(width, height) {
+    if (ccButton?.getAttribute('aria-pressed') !== 'true') return;
+    const windows = document.querySelectorAll('#movie_player .caption-window');
+    const text = Array.from(windows, (window) => window.innerText.trim()).filter(Boolean).join('\n');
+    if (!text) return;
+
+    const fontSize = Math.max(10, Math.round(Math.min(height * 0.055, width * 0.075)));
+    const padding = Math.ceil(fontSize / 4);
+    const lineHeight = Math.ceil(fontSize * 1.35);
+    context.font = `${fontSize}px system-ui`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    const lines = [];
+    for (const paragraph of text.split('\n')) {
+      let line = '';
+      for (const word of paragraph.trim().split(/\s+/)) {
+        const next = line ? `${line} ${word}` : word;
+        if (line && context.measureText(next).width > width * 0.9) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = next;
+        }
+      }
+      if (line) lines.push(line);
+    }
+    const visible = lines.slice(-Math.max(1, Math.floor(height * 0.4 / lineHeight)));
+    visible.forEach((line, index) => {
+      const y = height * 0.94 - (visible.length - index) * lineHeight;
+      const box = Math.min(width * 0.94, context.measureText(line).width + padding * 2);
+      context.fillStyle = 'rgba(0, 0, 0, 0.8)';
+      context.fillRect((width - box) / 2, y, box, lineHeight);
+      context.fillStyle = '#fff';
+      context.fillText(line, width / 2, y + lineHeight / 2, box - padding * 2);
+    });
   }
 
   function fail(error) {
@@ -25,7 +75,11 @@
   function frame() {
     if (!active) return;
     callback = video.requestVideoFrameCallback(frame);
-    if (!ready || encoding || pending >= 2 || !video.videoWidth) return;
+    paintFrame();
+  }
+
+  function paintFrame() {
+    if (!active || !ready || encoding || pending >= 2 || !video.videoWidth) return;
     const scale = Math.min(1, 960 / video.videoWidth, 540 / video.videoHeight);
     const width = Math.max(1, Math.round(video.videoWidth * scale));
     const height = Math.max(1, Math.round(video.videoHeight * scale));
@@ -35,6 +89,7 @@
     encoding = true;
     try {
       context.drawImage(video, 0, 0, width, height);
+      drawCaptions(width, height);
       canvas.toBlob((blob) => {
         if (!active) return;
         if (!blob) {
@@ -63,10 +118,7 @@
         case 'ready':
           ready = true;
           reportState();
-          if (video.readyState >= 2) {
-            video.cancelVideoFrameCallback(callback);
-            frame();
-          }
+          if (video.readyState >= 2) paintFrame();
           break;
         case 'ack':
           pending = Math.max(0, pending - 1);
@@ -75,6 +127,12 @@
           if (video.paused) await video.play();
           else video.pause();
           reportState();
+          break;
+        case 'captions':
+          if (ccButton && !ccButton.disabled && ccButton.getAttribute('aria-disabled') !== 'true') {
+            ccButton.click();
+            reportState();
+          }
           break;
         case 'back-10':
         case 'forward-10': {
@@ -91,6 +149,7 @@
   port.onDisconnect.addListener(() => {
     active = false;
     video.cancelVideoFrameCallback(callback);
+    captionObserver.disconnect();
     video.removeEventListener('play', reportState);
     video.removeEventListener('pause', reportState);
     video.removeEventListener('ended', reportState);
