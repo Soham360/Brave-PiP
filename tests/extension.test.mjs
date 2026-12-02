@@ -160,3 +160,21 @@ test('caption command performs one click in the active player and skips unavaila
   native.onMessage.fire({ type: 'captions' });
   assert.equal(clicks, 1);
 });
+
+test('return to Brave activates the original tab and focuses its current window', async () => {
+  const { chrome, native } = workerHarness();
+  const calls = [];
+  chrome.tabs.update = async (id, changes) => {
+    calls.push(['tab', id, changes.active]);
+    return { windowId: 42 };
+  };
+  chrome.windows = { update: async (id, changes) => {
+    calls.push(['window', id, changes.focused]);
+  } };
+  await chrome.action.onClicked.fire(watchTab);
+  native.onMessage.fire({ type: 'return-to-tab' });
+  native.onMessage.fire({ type: 'return-to-tab' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [['tab', watchTab.id, true], ['window', 42, true]]);
+  assert.equal(native.disconnected, true);
+});

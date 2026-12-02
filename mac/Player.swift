@@ -71,10 +71,37 @@ final class PlaybackButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+// Put the window in the nearest corner, inside the area above the Dock.
+func cornerOrigin(for frame: NSRect, in visibleFrame: NSRect) -> NSPoint {
+    let inset = visibleFrame.insetBy(dx: 16, dy: 16)
+    let left = inset.minX
+    let right = max(left, inset.maxX - frame.width)
+    let bottom = inset.minY
+    let top = max(bottom, inset.maxY - frame.height)
+    return NSPoint(x: frame.midX < visibleFrame.midX ? left : right,
+                   y: frame.midY < visibleFrame.midY ? bottom : top)
+}
+
 // Let the window decide how big the video should be, regardless of the picture’s original size.
 final class VideoView: NSImageView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window, !window.styleMask.contains(.fullScreen) else {
+            super.mouseDown(with: event)
+            return
+        }
+
+        let beforeDrag = window.frame.origin
+        window.performDrag(with: event)
+        guard beforeDrag != window.frame.origin,
+              !event.modifierFlags.contains(.command),
+              let screen = window.screen else { return }
+        window.setFrameOrigin(cornerOrigin(for: window.frame, in: screen.visibleFrame))
     }
 }
 
@@ -165,7 +192,8 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
             makeButton("gobackward.10", label: "Back 10 seconds", action: #selector(back)),
             playbackButton,
             makeButton("goforward.10", label: "Forward 10 seconds", action: #selector(forward)),
-            captionsButton
+            captionsButton,
+            makeButton("arrow.up.left.square", label: "Return to Brave", action: #selector(returnToBrave))
         ])
         controls.spacing = 8
         controls.alignment = .centerY
@@ -224,6 +252,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func togglePlayback() { control("toggle") }
     @objc private func toggleCaptions() { control("captions") }
     @objc private func forward() { control("forward-10") }
+    @objc private func returnToBrave() { control("return-to-tab") }
 
     // When this player goes full screen itself, it temporarily becomes a normal full-screen window.
     @objc private func toggleFullScreen() {
@@ -271,8 +300,8 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
             videoAspect = pixelSize
             panel.contentAspectRatio = pixelSize
             let aspect = pixelSize.width / pixelSize.height
-            panel.contentMinSize = NSSize(width: max(200, 100 * aspect),
-                                          height: max(100, 200 / aspect))
+            panel.contentMinSize = NSSize(width: max(225, 100 * aspect),
+                                          height: max(100, 225 / aspect))
             if !panel.styleMask.contains(.fullScreen) {
                 let width = first ? min(400, 420 * aspect) : panel.contentView?.bounds.width ?? 400
                 let constrained = max(width, panel.contentMinSize.width)
@@ -303,7 +332,12 @@ func checkProtocol() throws {
     precondition(frame?.jpeg == Data([1, 2, 3]))
     precondition(oversizedFrame == nil)
     precondition(decodeVideoFrame(Data([1, 2, 3])) == nil)
-    print("Native message framing checks passed.")
+    let screen = NSRect(x: 100, y: 50, width: 1000, height: 800)
+    precondition(cornerOrigin(for: NSRect(x: 800, y: 600, width: 200, height: 100),
+                             in: screen) == NSPoint(x: 884, y: 734))
+    precondition(cornerOrigin(for: NSRect(x: 100, y: 50, width: 200, height: 100),
+                             in: screen) == NSPoint(x: 116, y: 66))
+    print("Native message framing and window placement checks passed.")
 }
 
 if CommandLine.arguments == [CommandLine.arguments[0], "--check-protocol"] {

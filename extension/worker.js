@@ -74,6 +74,15 @@ chrome.action.onClicked.addListener(async (tab) => {
         stop(current);
         return;
       }
+      if (message.type === 'return-to-tab') {
+        if (current.returning) return;
+        current.returning = true;
+        // Use the tab’s current window in case it was moved after starting PiP.
+        void chrome.tabs.update(current.tabId, { active: true })
+          .then((tab) => chrome.windows.update(tab.windowId, { focused: true }))
+          .then(() => stop(current), () => stop(current, 'Could not return to the YouTube tab.'));
+        return;
+      }
       if (message.type === 'captions') {
         void chrome.scripting.executeScript({
           target: { tabId: current.tabId },
