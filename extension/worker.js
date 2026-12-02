@@ -1,151 +1,96 @@
 const host = 'com.bravespacepip.player';
-const hiddenChrome = 'ytd-masthead, #movie_player .ytp-chrome-top { visibility: hidden !important; }';
-const playbackCommands = new Set(['play', 'pause', 'back-10', 'forward-10']);
 let session;
-let busy = false;
-let creatingDocument;
+let starting = false;
+const commands = new Set(['ready', 'ack', 'toggle', 'back-10', 'forward-10']);
+const title = 'Start or stop floating YouTube video';
 
-function measurePlayer() {
-  if (location.origin !== 'https://www.youtube.com' || location.pathname !== '/watch') return null;
-  const video = document.querySelector('#movie_player video');
-  if (!video || !video.videoWidth) return null;
-  const box = video.getBoundingClientRect();
-  // YouTube may fit the actual image inside a larger, letterboxed video element.
-  const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
-  const width = video.videoWidth * scale;
-  const height = video.videoHeight * scale;
-  const left = box.left + (box.width - width) / 2;
-  const top = box.top + (box.height - height) / 2;
-  if (!width || left < -1 || top < -1 ||
-      left + width > innerWidth + 1 || top + height > innerHeight + 1) return null;
-  return { x: left / innerWidth, y: top / innerHeight,
-    width: width / innerWidth, height: height / innerHeight };
-}
-
-async function controlPlayer(command) {
-  if (location.origin !== 'https://www.youtube.com' || location.pathname !== '/watch') return;
-  const video = document.querySelector('#movie_player video');
-  if (!video) return;
-  switch (command) {
-    case 'play':
-      await video.play();
-      break;
-    case 'pause':
-      video.pause();
-      break;
-    case 'back-10':
-    case 'forward-10': {
-      const offset = command === 'back-10' ? -10 : 10;
-      video.currentTime = Math.max(0, Math.min(video.duration || Infinity, video.currentTime + offset));
-      break;
-    }
-  }
-}
-
-async function readCrop(tabId) {
-  const [result] = await chrome.scripting.executeScript({ target: { tabId }, func: measurePlayer });
-  return result.result;
-}
-
-async function badge(text, title) {
-  await Promise.all([chrome.action.setBadgeText({ text }), chrome.action.setTitle({ title })]);
+async function badge(text, tooltip = title) {
+  await Promise.all([chrome.action.setBadgeText({ text }), chrome.action.setTitle({ title: tooltip })]);
 }
 
 function stop(current, error) {
   if (session !== current) return;
   session = undefined;
+  clearTimeout(current.timeout);
   current.native.disconnect();
-  current.camera?.disconnect();
-  void chrome.scripting.removeCSS(current.styles).catch(() => {});
-  void badge(error ? 'ERR' : '', error || 'Start or stop floating YouTube video');
-}
-
-async function ensureDocument() {
-  const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
-  if (contexts.length) return;
-  creatingDocument ??= chrome.offscreen.createDocument({
-    url: 'capture.html', reasons: ['USER_MEDIA'],
-    justification: 'Capture video from the YouTube tab selected by the user.'
-  }).finally(() => { creatingDocument = undefined; });
-  await creatingDocument;
+  current.source?.disconnect();
+  current.keepalive?.disconnect();
+  void badge(error ? 'ERR' : '', error || title);
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
-  if (busy) return;
+  if (starting) return;
   if (session) {
     stop(session);
     return;
   }
+  if (!tab.url?.startsWith('https://www.youtube.com/watch?')) {
+    await badge('ERR', 'Open a YouTube watch page first.');
+    return;
+  }
 
-  busy = true;
+  starting = true;
   let current;
-  let styles;
   try {
-    const crop = await readCrop(tab.id).catch(() => null);
-    if (!crop) throw new Error('Play a YouTube video and make the entire player visible first.');
-    await ensureDocument();
-    styles = { target: { tabId: tab.id }, css: hiddenChrome };
-    await chrome.scripting.insertCSS(styles);
+    const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+    if (!contexts.length) {
+      await chrome.offscreen.createDocument({
+        url: 'capture.html', reasons: ['USER_MEDIA'],
+        justification: 'Keep Brave rendering the selected YouTube tab while it is in the background.'
+      });
+    }
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
     const native = chrome.runtime.connectNative(host);
-    current = { tabId: tab.id, native, styles };
+    current = { tabId: tab.id, native };
     session = current;
+    current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the YouTube tab.'), 8000);
     native.onDisconnect.addListener(() => {
       const error = chrome.runtime.lastError?.message;
       stop(current, current.playing ? undefined : error || 'The Mac helper exited during startup.');
     });
     native.onMessage.addListener((message) => {
-      if (session !== current) return;
-      if (message.type === 'ready') {
-        current.ready = true;
-      }
+      if (session !== current || !commands.has(message.type)) return;
+      if (message.type === 'ready') current.ready = true;
       if (message.type === 'ack' && !current.playing) {
         current.playing = true;
+        clearTimeout(current.timeout);
         void badge('ON', 'Stop floating YouTube video');
       }
-      if (playbackCommands.has(message.type)) {
-        void chrome.scripting.executeScript({
-          target: { tabId: current.tabId },
-          func: controlPlayer,
-          args: [message.type]
-        }).catch((error) => console.warn('Could not control the YouTube video:', error));
-        return;
-      }
-      current.camera?.postMessage(message);
+      current.source?.postMessage(message);
     });
-    const response = await chrome.runtime.sendMessage({ type: 'start-capture', streamId, crop });
-    if (!response?.ok) throw new Error(response?.error || 'Could not start capturing the tab.');
+
+    const response = await chrome.runtime.sendMessage({ type: 'keep-tab-active', streamId });
+    if (!response?.ok) throw new Error(response?.error || 'Could not keep the YouTube tab active.');
+    if (session !== current) return;
+    const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['source.js'] });
+    if (!result.result) throw new Error('Start playing a YouTube video first.');
   } catch (error) {
     if (current) stop(current, error.message);
-    else {
-      if (styles) await chrome.scripting.removeCSS(styles).catch(() => {});
-      await badge('ERR', error.message);
-    }
+    else await badge('ERR', error.message);
   } finally {
-    busy = false;
+    starting = false;
   }
 });
 
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name !== 'capture' || port.sender?.url !== chrome.runtime.getURL('capture.html') || !session) {
+  const current = session;
+  const source = port.name === 'youtube-video' && port.sender?.tab?.id === current?.tabId;
+  const keepalive = port.name === 'tab-keepalive' && port.sender?.url === chrome.runtime.getURL('capture.html');
+  if (!current || (!source && !keepalive)) {
     port.disconnect();
     return;
   }
-  const current = session;
-  current.camera = port;
-  if (current.ready) port.postMessage({ type: 'ready' });
-  port.onMessage.addListener(async (message) => {
-    if (session !== current) return;
-    if (message.type === 'frame') current.native.postMessage(message);
-    if (message.type === 'crop') {
-      const crop = await readCrop(current.tabId).catch(() => null);
-      if (session === current) {
-        if (crop) port.postMessage({ type: 'crop', crop });
-        else stop(current, 'The YouTube player is no longer fully visible.');
-      }
-    }
-    if (message.type === 'ended') stop(current, message.error);
-  });
+  if (source) {
+    current.source = port;
+    if (current.ready) port.postMessage({ type: 'ready' });
+    port.onMessage.addListener((message) => {
+      if (session !== current) return;
+      if (message.type === 'frame' || message.type === 'state') current.native.postMessage(message);
+      if (message.type === 'ended') stop(current, message.error);
+    });
+  } else {
+    current.keepalive = port;
+  }
   port.onDisconnect.addListener(() => stop(current));
 });
 

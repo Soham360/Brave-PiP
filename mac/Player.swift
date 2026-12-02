@@ -2,7 +2,8 @@ import AppKit
 
 struct Frame: Decodable {
     let type: String
-    let jpeg: Data
+    let jpeg: Data?
+    let paused: Bool?
 }
 
 let maxFrameBytes = 512 * 1024
@@ -26,7 +27,7 @@ func readFrame(from input: FileHandle) throws -> Frame? {
     guard (1...maxFrameBytes).contains(length),
           let payload = try readExactly(length, from: input) else { return nil }
     let frame = try JSONDecoder().decode(Frame.self, from: payload)
-    guard frame.type == "frame" else { return nil }
+    guard frame.type == "frame" || frame.type == "state" else { return nil }
     return frame
 }
 
@@ -42,13 +43,39 @@ func send(_ type: String) throws {
     }
 }
 
+final class PlaybackButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class HoverView: NSView {
+    var hoverChanged: ((Bool) -> Void)?
+    private var area: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        if let area { removeTrackingArea(area) }
+        let tracking = NSTrackingArea(rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(tracking)
+        area = tracking
+        super.updateTrackingAreas()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hoverChanged?(true) }
+    override func mouseExited(with event: NSEvent) { hoverChanged?(false) }
+}
+
 @MainActor
 final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let imageView = NSImageView()
-    private let controlsHeight: CGFloat = 42
+    private let controlsBar = NSVisualEffectView()
+    private var playbackButton: NSButton!
+    private var isPaused = false
+    private let floatingBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary
+    ]
     private let panel = NSPanel(
         contentRect: NSRect(x: 0, y: 0, width: 400, height: 225),
-        styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel],
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
         backing: .buffered, defer: false
     )
 
@@ -57,12 +84,13 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            panel.standardWindowButton(button)?.isHidden = true
-        }
+        let green = panel.standardWindowButton(.zoomButton)
+        green?.target = self
+        green?.action = #selector(toggleFullScreen)
+        green?.isEnabled = true
         panel.delegate = self
         panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary]
+        panel.collectionBehavior = floatingBehavior
         panel.hidesOnDeactivate = false
         panel.minSize = NSSize(width: 200, height: 120)
         panel.backgroundColor = .black
@@ -77,8 +105,14 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
             do {
                 try send("ready")
                 while let frame = try readFrame(from: .standardInput) {
-                    let shown = DispatchQueue.main.sync { self.show(frame) }
-                    guard shown else { break }
+                    if frame.type == "state" {
+                        if let paused = frame.paused {
+                            DispatchQueue.main.async { self.updatePlaybackButton(paused: paused) }
+                        }
+                        continue
+                    }
+                    guard let jpeg = frame.jpeg, let image = NSImage(data: jpeg) else { break }
+                    DispatchQueue.main.sync { self.show(image) }
                     try send("ack")
                 }
             } catch {
@@ -89,21 +123,24 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func installControls() {
-        let content = NSView()
-        let buttons = [
+        let content = HoverView()
+        playbackButton = makeButton("pause.fill", label: "Pause", action: #selector(togglePlayback))
+        let controls = NSStackView(views: [
             makeButton("gobackward.10", label: "Back 10 seconds", action: #selector(back)),
-            makeButton("pause.fill", label: "Pause", action: #selector(pause)),
-            makeButton("play.fill", label: "Play", action: #selector(play)),
-            makeButton("goforward.10", label: "Forward 10 seconds", action: #selector(forward)),
-            makeButton("xmark", label: "Close floating player", action: #selector(close))
-        ]
-        let controls = NSStackView(views: buttons)
-        controls.spacing = 6
+            playbackButton,
+            makeButton("goforward.10", label: "Forward 10 seconds", action: #selector(forward))
+        ])
+        controls.spacing = 8
         controls.alignment = .centerY
-        let bar = NSVisualEffectView()
+        let bar = controlsBar
         bar.material = .hudWindow
         bar.blendingMode = .withinWindow
         bar.state = .active
+        bar.wantsLayer = true
+        bar.layer?.cornerRadius = 12
+        bar.layer?.masksToBounds = true
+        bar.isHidden = true
+        content.hoverChanged = { [weak bar] isInside in bar?.isHidden = !isInside }
 
         panel.contentView = content
         content.addSubview(imageView)
@@ -116,18 +153,18 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
             imageView.topAnchor.constraint(equalTo: content.topAnchor),
             imageView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             imageView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            imageView.bottomAnchor.constraint(equalTo: bar.topAnchor),
-            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            bar.heightAnchor.constraint(equalToConstant: controlsHeight),
-            controls.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
-            controls.centerYAnchor.constraint(equalTo: bar.centerYAnchor)
+            imageView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            bar.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+            controls.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
+            controls.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
+            controls.topAnchor.constraint(equalTo: bar.topAnchor, constant: 6),
+            controls.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -6)
         ])
     }
 
     private func makeButton(_ icon: String, label: String, action: Selector) -> NSButton {
-        let button = NSButton(title: label, target: self, action: action)
+        let button = PlaybackButton(title: label, target: self, action: action)
         if let image = NSImage(systemSymbolName: icon, accessibilityDescription: label) {
             button.image = image
             button.imagePosition = .imageOnly
@@ -147,20 +184,42 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func back() { control("back-10") }
-    @objc private func pause() { control("pause") }
-    @objc private func play() { control("play") }
+    @objc private func togglePlayback() { control("toggle") }
     @objc private func forward() { control("forward-10") }
-    @objc private func close() { panel.close() }
 
-    private func show(_ frame: Frame) -> Bool {
-        guard let image = NSImage(data: frame.jpeg) else { return false }
+    @objc private func toggleFullScreen() {
+        if !panel.styleMask.contains(.fullScreen) {
+            panel.collectionBehavior = [.fullScreenPrimary]
+            panel.level = .normal
+        }
+        panel.toggleFullScreen(nil)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        panel.collectionBehavior = floatingBehavior
+        panel.level = .floating
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
+    }
+
+    private func updatePlaybackButton(paused: Bool) {
+        isPaused = paused
+        let label = isPaused ? "Play" : "Pause"
+        playbackButton.image = NSImage(systemSymbolName: isPaused ? "play.fill" : "pause.fill",
+                                       accessibilityDescription: label)
+        playbackButton.toolTip = label
+        playbackButton.setAccessibilityLabel(label)
+    }
+
+    private func show(_ image: NSImage) {
         if imageView.image == nil {
             let height = 400 * image.size.height / max(1, image.size.width)
-            panel.setContentSize(NSSize(width: 400, height: min(480, max(120, height)) + controlsHeight))
+            panel.setContentSize(NSSize(width: 400, height: min(480, max(120, height))))
             panel.orderFrontRegardless()
         }
         imageView.image = image
-        return true
     }
 
     func windowWillClose(_ notification: Notification) {
