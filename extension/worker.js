@@ -1,8 +1,29 @@
 const host = 'com.bravespacepip.player';
 let session;
 let starting = false;
-const commands = new Set(['ready', 'ack', 'toggle', 'back-10', 'forward-10', 'captions']);
+const commands = new Set(['ready', 'ack', 'toggle', 'back-10', 'forward-10']);
 const title = 'Start or stop floating YouTube video';
+
+async function toggleYouTubeCaptions() {
+  const player = document.getElementById('movie_player');
+  const button = player?.querySelector('.ytp-subtitles-button');
+  if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
+  const pressed = button.getAttribute('aria-pressed');
+  if (typeof player.toggleSubtitles === 'function') {
+    try {
+      player.toggleSubtitles();
+    } catch {
+      button.click();
+      return;
+    }
+    // The YouTube player can expose a stub while it is rebuilding its controls.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const liveButton = player.querySelector('.ytp-subtitles-button');
+    if (liveButton?.getAttribute('aria-pressed') === pressed) liveButton.click();
+  } else {
+    button.click();
+  }
+}
 
 async function badge(text, tooltip = title) {
   await Promise.all([chrome.action.setBadgeText({ text }), chrome.action.setTitle({ title: tooltip })]);
@@ -49,7 +70,16 @@ chrome.action.onClicked.addListener(async (tab) => {
       stop(current, current.playing ? undefined : error || 'The Mac helper exited during startup.');
     });
     native.onMessage.addListener((message) => {
-      if (session !== current || !commands.has(message.type)) return;
+      if (session !== current) return;
+      if (message.type === 'captions') {
+        void chrome.scripting.executeScript({
+          target: { tabId: current.tabId },
+          world: 'MAIN',
+          func: toggleYouTubeCaptions
+        }).catch((error) => console.warn('Could not toggle YouTube captions:', error));
+        return;
+      }
+      if (!commands.has(message.type)) return;
       if (message.type === 'ready') current.ready = true;
       if (message.type === 'ack' && !current.playing) {
         current.playing = true;

@@ -11,18 +11,33 @@
   let pending = 0;
   let callback;
   let reportedState;
-  const ccButton = document.querySelector('#movie_player .ytp-subtitles-button');
+  const captionButton = () => document.querySelector('#movie_player .ytp-subtitles-button');
+  let observedButton = null;
+  let redrawCaptions = false;
   const captionObserver = new MutationObserver(() => {
     reportState();
-    if (video.paused && video.readyState >= 2) paintFrame();
+    if (video.paused && video.readyState >= 2) {
+      redrawCaptions = true;
+      paintFrame();
+    }
   });
-  if (ccButton) {
-    captionObserver.observe(ccButton, { attributes: true, attributeFilter: ['aria-pressed', 'aria-disabled'] });
+
+  function observeCaptionButton() {
+    const button = captionButton();
+    if (button !== observedButton) {
+      captionObserver.disconnect();
+      observedButton = button;
+      if (button) {
+        captionObserver.observe(button, { attributes: true, attributeFilter: ['aria-pressed', 'aria-disabled'] });
+      }
+    }
+    return button;
   }
 
   function reportState() {
     if (!active || !ready) return;
     const paused = video.paused;
+    const ccButton = observeCaptionButton();
     const captionsAvailable = Boolean(ccButton && !ccButton.disabled && ccButton.getAttribute('aria-disabled') !== 'true');
     const captions = ccButton?.getAttribute('aria-pressed') === 'true';
     const key = `${paused}/${captions}/${captionsAvailable}`;
@@ -32,7 +47,7 @@
   }
 
   function drawCaptions(width, height) {
-    if (ccButton?.getAttribute('aria-pressed') !== 'true') return;
+    if (observedButton?.getAttribute('aria-pressed') !== 'true') return;
     const windows = document.querySelectorAll('#movie_player .caption-window');
     const text = Array.from(windows, (window) => window.innerText.trim()).filter(Boolean).join('\n');
     if (!text) return;
@@ -75,6 +90,7 @@
   function frame() {
     if (!active) return;
     callback = video.requestVideoFrameCallback(frame);
+    reportState();
     paintFrame();
   }
 
@@ -86,6 +102,7 @@
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
 
+    redrawCaptions = false;
     encoding = true;
     try {
       context.drawImage(video, 0, 0, width, height);
@@ -122,17 +139,12 @@
           break;
         case 'ack':
           pending = Math.max(0, pending - 1);
+          if (redrawCaptions) paintFrame();
           break;
         case 'toggle':
           if (video.paused) await video.play();
           else video.pause();
           reportState();
-          break;
-        case 'captions':
-          if (ccButton && !ccButton.disabled && ccButton.getAttribute('aria-disabled') !== 'true') {
-            ccButton.click();
-            reportState();
-          }
           break;
         case 'back-10':
         case 'forward-10': {
