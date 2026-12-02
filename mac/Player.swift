@@ -47,6 +47,47 @@ final class PlaybackButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+final class VideoView: NSImageView {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+}
+
+final class ResizeGrip: NSView {
+    private var start = NSPoint.zero
+    private var original = NSRect.zero
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+        NSColor.white.setStroke()
+        let lines = NSBezierPath()
+        for inset in [CGFloat(5), 9, 13] {
+            lines.move(to: NSPoint(x: inset, y: 4))
+            lines.line(to: NSPoint(x: 19, y: 23 - inset))
+        }
+        lines.lineWidth = 1.5
+        lines.stroke()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        start = NSEvent.mouseLocation
+        original = window.frame
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window else { return }
+        let cursor = NSEvent.mouseLocation
+        let width = max(window.minSize.width, original.width + cursor.x - start.x)
+        let height = max(window.minSize.height, original.height + start.y - cursor.y)
+        window.setFrame(NSRect(x: original.minX, y: original.maxY - height,
+                               width: width, height: height), display: true)
+    }
+}
+
 final class HoverView: NSView {
     var hoverChanged: ((Bool) -> Void)?
     private var area: NSTrackingArea?
@@ -66,7 +107,7 @@ final class HoverView: NSView {
 
 @MainActor
 final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let imageView = NSImageView()
+    private let imageView = VideoView()
     private let controlsBar = NSVisualEffectView()
     private var playbackButton: NSButton!
     private var isPaused = false
@@ -140,13 +181,20 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bar.layer?.cornerRadius = 12
         bar.layer?.masksToBounds = true
         bar.isHidden = true
-        content.hoverChanged = { [weak bar] isInside in bar?.isHidden = !isInside }
+        let grip = ResizeGrip()
+        grip.isHidden = true
+        grip.toolTip = "Drag to resize"
+        content.hoverChanged = { [weak bar, weak grip, weak content] isInside in
+            bar?.isHidden = !isInside
+            grip?.isHidden = !isInside || content?.window?.styleMask.contains(.fullScreen) == true
+        }
 
         panel.contentView = content
         content.addSubview(imageView)
         content.addSubview(bar)
+        content.addSubview(grip)
         bar.addSubview(controls)
-        for view in [imageView, bar, controls] {
+        for view in [imageView, bar, controls, grip] {
             view.translatesAutoresizingMaskIntoConstraints = false
         }
         NSLayoutConstraint.activate([
@@ -154,6 +202,10 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
             imageView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             imageView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             imageView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            grip.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -4),
+            grip.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -4),
+            grip.widthAnchor.constraint(equalToConstant: 24),
+            grip.heightAnchor.constraint(equalToConstant: 24),
             bar.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             bar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
             controls.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
