@@ -16,7 +16,7 @@ You need Brave for macOS 13 or later and the Xcode command-line tools. The helpe
 3. Play a video on `www.youtube.com` and make the entire player visible in the tab. Click **Brave Space PiP** in the extension menu or pin it to the toolbar. Switch to a full-screen app, such as Fusion.
 4. Click the extension again or close the floating window to stop. If the toolbar shows **ERR**, hover over it to see the error. If Brave cannot find the helper just after installation, restart the browser and retry.
 
-The installer places the locally signed helper in `~/Applications` and registers its exact extension ID under Brave's per-user Native Messaging directory. The helper does not need to be launched separately.
+The installer places the locally signed helper in `~/Applications` and registers its exact extension ID under the Chrome-compatible per-user Native Messaging directory that Brave uses on macOS. The helper does not need to be launched separately.
 
 ## Data and limits
 

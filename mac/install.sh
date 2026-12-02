@@ -9,7 +9,7 @@ fi
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 app="$HOME/Applications/Brave Space PiP.app"
-host_dir="$HOME/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+host_dir="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
 bundle="$staging/Brave Space PiP.app"
