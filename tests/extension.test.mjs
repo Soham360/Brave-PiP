@@ -20,6 +20,7 @@ function port(name, sender = {}) {
   };
 }
 
+// These stand-ins let us test browser events without opening Brave.
 function workerHarness() {
   const native = port('native');
   const timers = new Set();
@@ -89,6 +90,7 @@ test('capture startup reports the actual browser failure', async () => {
   assert.equal(ui.title, 'Capture is already active');
 });
 
+// Cancel while the browser is still setting up to check that no helper starts by mistake.
 test('a stopped startup cannot connect to the helper after a later await', async () => {
   const harness = workerHarness();
   const { chrome } = harness;
@@ -118,6 +120,7 @@ test('stale keepalive and subframe ports cannot attach to the current session', 
   assert.equal(subframe.disconnected, true);
 });
 
+// A paused video has no pending frames. A frozen helper has frames it never answered.
 test('playback reports a stalled helper only while frames are awaiting acknowledgement', async () => {
   const { chrome, native, timers, ui } = workerHarness();
   await chrome.action.onClicked.fire(watchTab);

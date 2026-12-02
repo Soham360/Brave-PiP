@@ -1,15 +1,18 @@
+// This background script connects the YouTube tab to the small Mac app.
 const host = 'com.bravespacepip.player';
 let session;
 let creatingOffscreen;
 const commands = new Set(['ready', 'ack', 'toggle', 'back-10', 'forward-10']);
 const title = 'Start or stop floating YouTube video';
 
+// Click YouTube’s own captions button so its settings and our overlay stay in sync.
 function toggleYouTubeCaptions() {
   if (location.origin !== 'https://www.youtube.com' || location.pathname !== '/watch') return;
   const button = document.querySelector('#movie_player .ytp-subtitles-button');
   if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') button.click();
 }
 
+// Brave needs a hidden page to hold the tab capture open. Reuse it between videos.
 async function ensureOffscreen() {
   creatingOffscreen ??= (async () => {
     const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
@@ -27,6 +30,7 @@ async function badge(text, tooltip = title) {
   await Promise.all([chrome.action.setBadgeText({ text }), chrome.action.setTitle({ title: tooltip })]);
 }
 
+// One cleanup path closes every connection, even if setup only got halfway through.
 function stop(current, error) {
   if (session !== current) return;
   session = undefined;
@@ -49,6 +53,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     return;
   }
 
+  // Remember which tab owns the window so controls never affect another video.
   const current = { tabId: tab.id, pendingFrames: 0, id: crypto.randomUUID() };
   session = current;
   current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the YouTube tab.'), 10000);
@@ -93,6 +98,8 @@ chrome.action.onClicked.addListener(async (tab) => {
       current.source?.postMessage(message);
     });
 
+    // The capture keeps the tab drawing when another app is in front.
+    // A separate script reads the actual video frames.
     const response = await chrome.runtime.sendMessage({ type: 'keep-tab-active', streamId, id: current.id });
     if (session !== current) return;
     if (!response?.ok) throw new Error(response?.error || 'Could not keep the YouTube tab active.');
@@ -103,10 +110,12 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
+// The Mac app confirms each frame. If it stops replying, close the frozen player.
 function watchForAck(current) {
   current.ackTimeout ??= setTimeout(() => stop(current, 'The Mac helper stopped responding to video frames.'), 5000);
 }
 
+// Accept connections from the selected YouTube page and this session’s hidden page.
 chrome.runtime.onConnect.addListener((port) => {
   const current = session;
   const source = port.name === 'youtube-video' && port.sender?.tab?.id === current?.tabId &&
@@ -145,6 +154,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onDisconnect.addListener(() => stop(current));
 });
 
+// Stop when the original page changes or closes so the next page is never copied by accident.
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (session?.tabId === tabId && (change.status === 'loading' || change.url)) stop(session);
 });

@@ -1,3 +1,4 @@
+// Seek means move to a new point in the video.
 function seekVideo(video, offset) {
   const direction = offset < 0 ? -1 : 1;
   const target = video.currentTime + offset;
@@ -9,7 +10,7 @@ function seekVideo(video, offset) {
     return;
   }
 
-  // Live DVR and discontinuous media can have disjoint seekable ranges.
+  // Live streams can have gaps. In a gap, jump to the next playable point in that direction.
   for (let index = direction > 0 ? 0 : ranges.length - 1;
        index >= 0 && index < ranges.length; index += direction) {
     const start = ranges.start(index);
@@ -22,6 +23,7 @@ function seekVideo(video, offset) {
   video.currentTime = direction > 0 ? ranges.end(ranges.length - 1) : ranges.start(0);
 }
 
+// This script runs inside the selected YouTube tab.
 ;(() => {
   const video = document.querySelector('#movie_player video');
   if (!video?.videoWidth || !video.requestVideoFrameCallback) return;
@@ -47,6 +49,7 @@ function seekVideo(video, offset) {
     }
   });
 
+  // YouTube can replace its controls while a video plays. Watch whichever button is current.
   function observeCaptionButton() {
     const button = captionButton();
     if (button !== observedButton) {
@@ -59,6 +62,7 @@ function seekVideo(video, offset) {
     return button;
   }
 
+  // Tell the Mac player when a button needs to change its label or appearance.
   function reportState() {
     if (!active || !ready) return;
     const paused = video.paused;
@@ -72,6 +76,7 @@ function seekVideo(video, offset) {
     port.postMessage({ type: 'state', paused, captions, captionsAvailable });
   }
 
+  // Captions sit on top of the web video. Draw the words into our copy of the picture.
   function drawCaptions(width, height) {
     if (!captionsEnabled) return;
     const windows = document.querySelectorAll('#movie_player .caption-window');
@@ -113,6 +118,7 @@ function seekVideo(video, offset) {
     if (active) port.postMessage({ type: 'ended', error: error.message });
   }
 
+  // A paused video can still gain or lose captions, so watch for text changes too.
   const playerObserver = new MutationObserver((changes) => {
     if (!video.isConnected) fail(new Error('YouTube replaced the source player. Restart Picture-in-Picture.'));
     else if (captionsEnabled && video.paused && video.readyState >= 2 &&
@@ -125,6 +131,7 @@ function seekVideo(video, offset) {
   const player = video.closest('#movie_player');
   if (player) playerObserver.observe(player, { childList: true, subtree: true, characterData: true });
 
+  // Wait for each new picture from the video instead of asking for frames on a fixed timer.
   function frame() {
     if (!active) return;
     callback = video.requestVideoFrameCallback(frame);
@@ -132,6 +139,7 @@ function seekVideo(video, offset) {
     paintFrame();
   }
 
+  // Keep at most two pictures waiting for the Mac app so it can skip ahead if it falls behind.
   function paintFrame() {
     if (!active || !ready || encoding || pending >= 2 || !video.videoWidth) return;
     const scale = Math.min(1, 960 / video.videoWidth, 540 / video.videoHeight);
@@ -152,6 +160,7 @@ function seekVideo(video, offset) {
           fail(new Error('Could not encode the YouTube video frame.'));
           return;
         }
+        // Send the compressed picture as text because the browser connection carries JSON.
         const reader = new FileReader();
         reader.onload = () => {
           encoding = false;
@@ -172,6 +181,7 @@ function seekVideo(video, offset) {
     }
   }
 
+  // Buttons in the floating window control the same video that is playing in Brave.
   port.onMessage.addListener(async (message) => {
     try {
       switch (message.type) {

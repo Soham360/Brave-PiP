@@ -2,6 +2,8 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
+// Brave sends two kinds of updates over the local connection. One carries a picture.
+// The other tells us whether the video is paused and whether captions are on.
 struct Frame: Decodable {
     let type: String
     let jpeg: Data?
@@ -12,6 +14,7 @@ struct Frame: Decodable {
 
 let maxFrameBytes = 512 * 1024
 
+// The connection can deliver a message in pieces. Keep reading until we have the whole part.
 func readExactly(_ count: Int, from input: FileHandle) throws -> Data? {
     var data = Data()
     while data.count < count {
@@ -23,6 +26,7 @@ func readExactly(_ count: Int, from input: FileHandle) throws -> Data? {
     return data
 }
 
+// Each message starts with four bytes that say how much data follows.
 func readFrame(from input: FileHandle) throws -> Frame? {
     guard let header = try readExactly(4, from: input) else { return nil }
     let length = header.enumerated().reduce(0) { size, byte in
@@ -35,6 +39,7 @@ func readFrame(from input: FileHandle) throws -> Frame? {
     return frame
 }
 
+// Check the picture type and size before opening it so a bad frame cannot use too much memory.
 func decodeVideoFrame(_ data: Data) -> NSImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
           CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
@@ -48,6 +53,7 @@ func decodeVideoFrame(_ data: Data) -> NSImage? {
     return NSImage(cgImage: image, size: NSSize(width: width, height: height))
 }
 
+// Keep button commands and frame replies from getting mixed together on the way back to Brave.
 let outputLock = NSLock()
 
 func send(_ type: String) throws {
@@ -60,16 +66,19 @@ func send(_ type: String) throws {
     }
 }
 
+// Let the first click work even when another Mac app is in front.
 final class PlaybackButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+// Let the window decide how big the video should be, regardless of the picture’s original size.
 final class VideoView: NSImageView {
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
 }
 
+// Show the controls when the pointer enters the video and hide them when it leaves.
 final class HoverView: NSView {
     var hoverChanged: ((Bool) -> Void)?
     private var area: NSTrackingArea?
@@ -94,6 +103,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var playbackButton: NSButton!
     private var captionsButton: NSButton!
     private var videoAspect: CGSize = .zero
+    // These Mac settings let the window float above other apps, including full-screen apps.
     private let floatingBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary
     ]
@@ -125,6 +135,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                          y: screen.visibleFrame.minY + 24))
         }
 
+        // Read and decode frames away from the main thread so the window stays responsive.
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try send("ready")
@@ -144,6 +155,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    // Put the buttons over the video so they take up no space when hidden.
     private func installControls() {
         let content = HoverView()
         playbackButton = makeButton("pause.fill", label: "Pause", action: #selector(togglePlayback))
@@ -213,6 +225,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func toggleCaptions() { control("captions") }
     @objc private func forward() { control("forward-10") }
 
+    // When this player goes full screen itself, it temporarily becomes a normal full-screen window.
     @objc private func toggleFullScreen() {
         if !panel.styleMask.contains(.fullScreen) {
             panel.collectionBehavior = [.fullScreenPrimary]
@@ -250,6 +263,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    // Match the window’s shape to the video when it first opens or the video changes shape.
     private func show(_ image: NSImage) {
         let first = imageView.image == nil
         let pixelSize = image.size
@@ -275,6 +289,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+// Use a tiny test message to check the connection format without opening a window.
 func checkProtocol() throws {
     let pipe = Pipe()
     let sample = Data(#"{"type":"frame","jpeg":"AQID"}"#.utf8)
