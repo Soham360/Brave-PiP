@@ -24,10 +24,7 @@ jobs:
           bash -n mac/install.sh
           plutil -lint mac/Info.plist
       - name: Run regression tests
-        run: |
-          if compgen -G 'tests/*.test.mjs' > /dev/null; then
-            node --test tests/*.test.mjs
-          fi
+        run: node --test tests/*.test.mjs
       - name: Build Mac helper and check native messaging
         run: |
           MACOSX_DEPLOYMENT_TARGET=13.0 xcrun swiftc -O mac/Player.swift -o "$RUNNER_TEMP/SpacePiP"

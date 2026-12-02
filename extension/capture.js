@@ -1,6 +1,6 @@
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (sender.id !== chrome.runtime.id || message.type !== 'keep-tab-active') return;
-  const port = chrome.runtime.connect({ name: 'tab-keepalive' });
+  if (sender.id !== chrome.runtime.id || message.type !== 'keep-tab-active' || typeof message.id !== 'string') return;
+  const port = chrome.runtime.connect({ name: `tab-keepalive:${message.id}` });
   let disconnected = false;
   let stream;
   port.onDisconnect.addListener(() => {
@@ -19,8 +19,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     else stream.getVideoTracks()[0].onended = () => port.disconnect();
     reply({ ok: !disconnected });
   }, (error) => {
+    // The worker stops the session after it receives this error.
     reply({ error: error.message });
-    port.disconnect();
   });
   return true;
 });

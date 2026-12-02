@@ -1,4 +1,6 @@
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 
 struct Frame: Decodable {
     let type: String
@@ -31,6 +33,19 @@ func readFrame(from input: FileHandle) throws -> Frame? {
     let frame = try JSONDecoder().decode(Frame.self, from: payload)
     guard frame.type == "frame" || frame.type == "state" else { return nil }
     return frame
+}
+
+func decodeVideoFrame(_ data: Data) -> NSImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int,
+          let height = properties[kCGImagePropertyPixelHeight] as? Int,
+          (1...960).contains(width), (1...540).contains(height),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, [
+            kCGImageSourceShouldCacheImmediately: true
+          ] as CFDictionary) else { return nil }
+    return NSImage(cgImage: image, size: NSSize(width: width, height: height))
 }
 
 let outputLock = NSLock()
@@ -118,7 +133,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         DispatchQueue.main.async { self.updateControls(from: frame) }
                         continue
                     }
-                    guard let jpeg = frame.jpeg, let image = NSImage(data: jpeg) else { break }
+                    guard let jpeg = frame.jpeg, let image = decodeVideoFrame(jpeg) else { break }
                     DispatchQueue.main.sync { self.show(image) }
                     try send("ack")
                 }
@@ -255,6 +270,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        try? send("closed")
         NSApp.terminate(nil)
     }
 }
@@ -271,12 +287,14 @@ func checkProtocol() throws {
     let oversizedFrame = try readFrame(from: pipe.fileHandleForReading)
     precondition(frame?.jpeg == Data([1, 2, 3]))
     precondition(oversizedFrame == nil)
+    precondition(decodeVideoFrame(Data([1, 2, 3])) == nil)
     print("Native message framing checks passed.")
 }
 
 if CommandLine.arguments == [CommandLine.arguments[0], "--check-protocol"] {
     try checkProtocol()
 } else {
+    signal(SIGPIPE, SIG_IGN)
     MainActor.assumeIsolated {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)

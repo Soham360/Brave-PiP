@@ -13,7 +13,7 @@ You need Brave for macOS 13 or later and the Xcode command-line tools. The helpe
    ./mac/install.sh YOUR_EXTENSION_ID
    ```
 
-3. Play a video on `www.youtube.com` and wait for the player to load. Click **Brave Space PiP** in the extension menu or pin it to the toolbar. Switch to a full-screen app, such as Fusion.
+3. Play a video on `www.youtube.com` and wait for the player to load. Click **Brave Space PiP** in the extension menu or pin it to the toolbar. Switch to any full-screen Mac app.
 4. Hover over the video to reveal play/pause and the 10-second seek buttons. Drag any window edge or corner to resize the panel at the video’s aspect ratio. Use the captions button to toggle YouTube captions when available. Use the standard Mac window buttons to close, minimize, or enter full screen. Click the extension again to stop. If the toolbar shows **ERR**, hover over it to see the error. If Brave cannot find the helper just after installation, restart the browser and retry.
 
 The installer places the locally signed helper in `~/Applications` and registers its exact extension ID under the Chrome-compatible per-user Native Messaging directory that Brave uses on macOS. The helper does not need to be launched separately.
@@ -30,10 +30,11 @@ The prototype supports desktop YouTube watch pages. The panel shows video pixels
 node --check extension/worker.js
 node --check extension/capture.js
 node --check extension/source.js
+node --test tests/*.test.mjs
 bash -n mac/install.sh
 plutil -lint mac/Info.plist
 xcrun swiftc -O mac/Player.swift -o /tmp/brave-space-pip-check
 /tmp/brave-space-pip-check --check-protocol
 ```
 
-For an end-to-end smoke test, watch the video in the panel for several seconds over full-screen Fusion. Check that it keeps moving, audio comes from Brave, and play, pause, and both seek buttons control the source tab. Close the panel to check that capture stops. Repeat after switching Spaces, resizing Brave, and navigating the source tab away from the video.
+For an end-to-end smoke test, watch the video in the panel for several seconds over another full-screen Mac app. Check that it keeps moving, audio comes from Brave, and play, pause, and both seek buttons control the source tab. Close the panel to check that capture stops. Repeat after switching Spaces, resizing Brave, and navigating the source tab away from the video.

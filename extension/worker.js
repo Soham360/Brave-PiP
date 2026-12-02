@@ -1,28 +1,26 @@
 const host = 'com.bravespacepip.player';
 let session;
-let starting = false;
+let creatingOffscreen;
 const commands = new Set(['ready', 'ack', 'toggle', 'back-10', 'forward-10']);
 const title = 'Start or stop floating YouTube video';
 
-async function toggleYouTubeCaptions() {
-  const player = document.getElementById('movie_player');
-  const button = player?.querySelector('.ytp-subtitles-button');
-  if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
-  const pressed = button.getAttribute('aria-pressed');
-  if (typeof player.toggleSubtitles === 'function') {
-    try {
-      player.toggleSubtitles();
-    } catch {
-      button.click();
-      return;
+function toggleYouTubeCaptions() {
+  if (location.origin !== 'https://www.youtube.com' || location.pathname !== '/watch') return;
+  const button = document.querySelector('#movie_player .ytp-subtitles-button');
+  if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') button.click();
+}
+
+async function ensureOffscreen() {
+  creatingOffscreen ??= (async () => {
+    const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+    if (!contexts.length) {
+      await chrome.offscreen.createDocument({
+        url: 'capture.html', reasons: ['USER_MEDIA'],
+        justification: 'Keep Brave rendering the selected YouTube tab while it is in the background.'
+      });
     }
-    // The YouTube player can expose a stub while it is rebuilding its controls.
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const liveButton = player.querySelector('.ytp-subtitles-button');
-    if (liveButton?.getAttribute('aria-pressed') === pressed) liveButton.click();
-  } else {
-    button.click();
-  }
+  })().finally(() => { creatingOffscreen = undefined; });
+  await creatingOffscreen;
 }
 
 async function badge(text, tooltip = title) {
@@ -33,44 +31,44 @@ function stop(current, error) {
   if (session !== current) return;
   session = undefined;
   clearTimeout(current.timeout);
-  current.native.disconnect();
+  clearTimeout(current.ackTimeout);
+  current.native?.disconnect();
   current.source?.disconnect();
   current.keepalive?.disconnect();
   void badge(error ? 'ERR' : '', error || title);
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
-  if (starting) return;
   if (session) {
     stop(session);
     return;
   }
-  if (!tab.url?.startsWith('https://www.youtube.com/watch?')) {
+  const page = tab.url ? new URL(tab.url) : null;
+  if (!Number.isInteger(tab.id) || page?.origin !== 'https://www.youtube.com' || page.pathname !== '/watch') {
     await badge('ERR', 'Open a YouTube watch page first.');
     return;
   }
 
-  starting = true;
-  let current;
+  const current = { tabId: tab.id, pendingFrames: 0, id: crypto.randomUUID() };
+  session = current;
+  current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the YouTube tab.'), 10000);
   try {
-    const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
-    if (!contexts.length) {
-      await chrome.offscreen.createDocument({
-        url: 'capture.html', reasons: ['USER_MEDIA'],
-        justification: 'Keep Brave rendering the selected YouTube tab while it is in the background.'
-      });
-    }
+    await ensureOffscreen();
+    if (session !== current) return;
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    if (session !== current) return;
     const native = chrome.runtime.connectNative(host);
-    current = { tabId: tab.id, native };
-    session = current;
-    current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the YouTube tab.'), 8000);
+    current.native = native;
     native.onDisconnect.addListener(() => {
       const error = chrome.runtime.lastError?.message;
-      stop(current, current.playing ? undefined : error || 'The Mac helper exited during startup.');
+      stop(current, error || 'The Mac helper closed unexpectedly.');
     });
     native.onMessage.addListener((message) => {
       if (session !== current) return;
+      if (message.type === 'closed') {
+        stop(current);
+        return;
+      }
       if (message.type === 'captions') {
         void chrome.scripting.executeScript({
           target: { tabId: current.tabId },
@@ -81,31 +79,40 @@ chrome.action.onClicked.addListener(async (tab) => {
       }
       if (!commands.has(message.type)) return;
       if (message.type === 'ready') current.ready = true;
-      if (message.type === 'ack' && !current.playing) {
-        current.playing = true;
-        clearTimeout(current.timeout);
-        void badge('ON', 'Stop floating YouTube video');
+      if (message.type === 'ack') {
+        current.pendingFrames = Math.max(0, current.pendingFrames - 1);
+        clearTimeout(current.ackTimeout);
+        current.ackTimeout = undefined;
+        if (current.pendingFrames) watchForAck(current);
+        if (!current.playing) {
+          current.playing = true;
+          clearTimeout(current.timeout);
+          void badge('ON', 'Stop floating YouTube video');
+        }
       }
       current.source?.postMessage(message);
     });
 
-    const response = await chrome.runtime.sendMessage({ type: 'keep-tab-active', streamId });
-    if (!response?.ok) throw new Error(response?.error || 'Could not keep the YouTube tab active.');
+    const response = await chrome.runtime.sendMessage({ type: 'keep-tab-active', streamId, id: current.id });
     if (session !== current) return;
+    if (!response?.ok) throw new Error(response?.error || 'Could not keep the YouTube tab active.');
     const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['source.js'] });
-    if (!result.result) throw new Error('Start playing a YouTube video first.');
+    if (!result?.result) throw new Error('Start playing a YouTube video first.');
   } catch (error) {
-    if (current) stop(current, error.message);
-    else await badge('ERR', error.message);
-  } finally {
-    starting = false;
+    stop(current, error.message);
   }
 });
 
+function watchForAck(current) {
+  current.ackTimeout ??= setTimeout(() => stop(current, 'The Mac helper stopped responding to video frames.'), 5000);
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   const current = session;
-  const source = port.name === 'youtube-video' && port.sender?.tab?.id === current?.tabId;
-  const keepalive = port.name === 'tab-keepalive' && port.sender?.url === chrome.runtime.getURL('capture.html');
+  const source = port.name === 'youtube-video' && port.sender?.tab?.id === current?.tabId &&
+    port.sender.frameId === 0 && port.sender.origin === 'https://www.youtube.com' && !current?.source;
+  const keepalive = port.name === `tab-keepalive:${current?.id}` && port.sender?.url === chrome.runtime.getURL('capture.html') &&
+    !current?.keepalive;
   if (!current || (!source && !keepalive)) {
     port.disconnect();
     return;
@@ -115,7 +122,21 @@ chrome.runtime.onConnect.addListener((port) => {
     if (current.ready) port.postMessage({ type: 'ready' });
     port.onMessage.addListener((message) => {
       if (session !== current) return;
-      if (message.type === 'frame' || message.type === 'state') current.native.postMessage(message);
+      if (message.type === 'frame') {
+        if (typeof message.jpeg !== 'string' || message.jpeg.length > 520000 || current.pendingFrames >= 2) {
+          stop(current, 'The video sent an invalid frame.');
+          return;
+        }
+        current.pendingFrames++;
+        watchForAck(current);
+        current.native.postMessage({ type: 'frame', jpeg: message.jpeg });
+      }
+      if (message.type === 'state') {
+        current.native.postMessage({
+          type: 'state', paused: message.paused === true,
+          captions: message.captions === true, captionsAvailable: message.captionsAvailable === true
+        });
+      }
       if (message.type === 'ended') stop(current, message.error);
     });
   } else {

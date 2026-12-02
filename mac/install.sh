@@ -18,21 +18,37 @@ MACOSX_DEPLOYMENT_TARGET=13.0 xcrun swiftc -O "$script_dir/Player.swift" -o "$bu
 cp "$script_dir/Info.plist" "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle"
 mkdir -p "$HOME/Applications" "$host_dir"
+if [[ -e "$app" || -L "$app" ]]; then
+  if [[ -L "$app" ]] ||
+     [[ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" != "com.bravespacepip.player" ]]; then
+    echo "Refusing to replace an unrelated app at $app" >&2
+    exit 1
+  fi
+fi
 ditto "$bundle" "$app"
 /usr/bin/python3 - "$host_dir" "$app" "$extension_id" <<'PY'
 import json
 import pathlib
 import sys
+import tempfile
 
 host_dir, app, extension_id = sys.argv[1:]
 name = "com.bravespacepip.player"
 manifest = pathlib.Path(host_dir, name + ".json")
-manifest.write_text(json.dumps({
+registration = {
     "name": name,
     "description": "Brave Space PiP local player",
     "type": "stdio",
     "path": str(pathlib.Path(app, "Contents/MacOS/SpacePiP")),
     "allowed_origins": [f"chrome-extension://{extension_id}/"],
-}, indent=2) + "\n")
+}
+with tempfile.NamedTemporaryFile(mode="w", dir=manifest.parent, delete=False) as temp:
+    staged = pathlib.Path(temp.name)
+    json.dump(registration, temp, indent=2)
+    temp.write("\n")
+try:
+    staged.replace(manifest)
+finally:
+    staged.unlink(missing_ok=True)
 print(f"Registered {manifest}")
 PY

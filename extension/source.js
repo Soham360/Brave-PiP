@@ -1,6 +1,30 @@
-(() => {
+function seekVideo(video, offset) {
+  const direction = offset < 0 ? -1 : 1;
+  const target = video.currentTime + offset;
+  const ranges = video.seekable;
+  if (!ranges.length) {
+    if (Number.isFinite(video.duration)) {
+      video.currentTime = Math.max(0, Math.min(video.duration, target));
+    }
+    return;
+  }
+
+  // Live DVR and discontinuous media can have disjoint seekable ranges.
+  for (let index = direction > 0 ? 0 : ranges.length - 1;
+       index >= 0 && index < ranges.length; index += direction) {
+    const start = ranges.start(index);
+    const end = ranges.end(index);
+    if (direction > 0 ? target <= end : target >= start) {
+      video.currentTime = Math.max(start, Math.min(end, target));
+      return;
+    }
+  }
+  video.currentTime = direction > 0 ? ranges.end(ranges.length - 1) : ranges.start(0);
+}
+
+;(() => {
   const video = document.querySelector('#movie_player video');
-  if (!video?.videoWidth) return;
+  if (!video?.videoWidth || !video.requestVideoFrameCallback) return;
 
   const port = chrome.runtime.connect({ name: 'youtube-video' });
   const canvas = document.createElement('canvas');
@@ -13,6 +37,7 @@
   let reportedState;
   const captionButton = () => document.querySelector('#movie_player .ytp-subtitles-button');
   let observedButton = null;
+  let captionsEnabled = false;
   let redrawCaptions = false;
   const captionObserver = new MutationObserver(() => {
     reportState();
@@ -40,6 +65,7 @@
     const ccButton = observeCaptionButton();
     const captionsAvailable = Boolean(ccButton && !ccButton.disabled && ccButton.getAttribute('aria-disabled') !== 'true');
     const captions = ccButton?.getAttribute('aria-pressed') === 'true';
+    captionsEnabled = captions;
     const key = `${paused}/${captions}/${captionsAvailable}`;
     if (key === reportedState) return;
     reportedState = key;
@@ -47,7 +73,7 @@
   }
 
   function drawCaptions(width, height) {
-    if (observedButton?.getAttribute('aria-pressed') !== 'true') return;
+    if (!captionsEnabled) return;
     const windows = document.querySelectorAll('#movie_player .caption-window');
     const text = Array.from(windows, (window) => window.innerText.trim()).filter(Boolean).join('\n');
     if (!text) return;
@@ -87,6 +113,18 @@
     if (active) port.postMessage({ type: 'ended', error: error.message });
   }
 
+  const playerObserver = new MutationObserver((changes) => {
+    if (!video.isConnected) fail(new Error('YouTube replaced the source player. Restart Picture-in-Picture.'));
+    else if (captionsEnabled && video.paused && video.readyState >= 2 &&
+        changes.some(({ target }) => (target.parentElement?.closest('.ytp-caption-window-container') ||
+                                       target.closest?.('.ytp-caption-window-container')))) {
+      redrawCaptions = true;
+      paintFrame();
+    }
+  });
+  const player = video.closest('#movie_player');
+  if (player) playerObserver.observe(player, { childList: true, subtree: true, characterData: true });
+
   function frame() {
     if (!active) return;
     callback = video.requestVideoFrameCallback(frame);
@@ -118,8 +156,13 @@
         reader.onload = () => {
           encoding = false;
           if (!active) return;
+          const jpeg = reader.result.split(',')[1];
+          if (!jpeg || jpeg.length > 520000) {
+            fail(new Error('The encoded frame exceeded the Mac helper’s size limit.'));
+            return;
+          }
           pending++;
-          port.postMessage({ type: 'frame', jpeg: reader.result.split(',')[1] });
+          port.postMessage({ type: 'frame', jpeg });
         };
         reader.onerror = () => fail(new Error('Could not read the encoded frame.'));
         reader.readAsDataURL(blob);
@@ -149,7 +192,7 @@
         case 'back-10':
         case 'forward-10': {
           const offset = message.type === 'back-10' ? -10 : 10;
-          video.currentTime = Math.max(0, Math.min(video.duration || Infinity, video.currentTime + offset));
+          seekVideo(video, offset);
           break;
         }
       }
@@ -162,6 +205,7 @@
     active = false;
     video.cancelVideoFrameCallback(callback);
     captionObserver.disconnect();
+    playerObserver.disconnect();
     video.removeEventListener('play', reportState);
     video.removeEventListener('pause', reportState);
     video.removeEventListener('ended', reportState);
