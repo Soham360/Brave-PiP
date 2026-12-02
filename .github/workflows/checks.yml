@@ -1,0 +1,34 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify extension and Mac helper
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check extension and installer
+        run: |
+          for file in extension/*.js; do node --check "$file" || exit; done
+          python3 -m json.tool extension/manifest.json > /dev/null
+          bash -n mac/install.sh
+          plutil -lint mac/Info.plist
+      - name: Run regression tests
+        run: |
+          if compgen -G 'tests/*.test.mjs' > /dev/null; then
+            node --test tests/*.test.mjs
+          fi
+      - name: Build Mac helper and check native messaging
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=13.0 xcrun swiftc -O mac/Player.swift -o "$RUNNER_TEMP/SpacePiP"
+          "$RUNNER_TEMP/SpacePiP" --check-protocol
