@@ -1,4 +1,6 @@
 const host = 'com.bravespacepip.player';
+const hiddenChrome = 'ytd-masthead, #movie_player .ytp-chrome-top { visibility: hidden !important; }';
+const playbackCommands = new Set(['play', 'pause', 'back-10', 'forward-10']);
 let session;
 let busy = false;
 let creatingDocument;
@@ -20,6 +22,26 @@ function measurePlayer() {
     width: width / innerWidth, height: height / innerHeight };
 }
 
+async function controlPlayer(command) {
+  if (location.origin !== 'https://www.youtube.com' || location.pathname !== '/watch') return;
+  const video = document.querySelector('#movie_player video');
+  if (!video) return;
+  switch (command) {
+    case 'play':
+      await video.play();
+      break;
+    case 'pause':
+      video.pause();
+      break;
+    case 'back-10':
+    case 'forward-10': {
+      const offset = command === 'back-10' ? -10 : 10;
+      video.currentTime = Math.max(0, Math.min(video.duration || Infinity, video.currentTime + offset));
+      break;
+    }
+  }
+}
+
 async function readCrop(tabId) {
   const [result] = await chrome.scripting.executeScript({ target: { tabId }, func: measurePlayer });
   return result.result;
@@ -34,6 +56,7 @@ function stop(current, error) {
   session = undefined;
   current.native.disconnect();
   current.camera?.disconnect();
+  void chrome.scripting.removeCSS(current.styles).catch(() => {});
   void badge(error ? 'ERR' : '', error || 'Start or stop floating YouTube video');
 }
 
@@ -56,13 +79,16 @@ chrome.action.onClicked.addListener(async (tab) => {
 
   busy = true;
   let current;
+  let styles;
   try {
     const crop = await readCrop(tab.id).catch(() => null);
     if (!crop) throw new Error('Play a YouTube video and make the entire player visible first.');
     await ensureDocument();
+    styles = { target: { tabId: tab.id }, css: hiddenChrome };
+    await chrome.scripting.insertCSS(styles);
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
     const native = chrome.runtime.connectNative(host);
-    current = { tabId: tab.id, native };
+    current = { tabId: tab.id, native, styles };
     session = current;
     native.onDisconnect.addListener(() => {
       const error = chrome.runtime.lastError?.message;
@@ -77,13 +103,24 @@ chrome.action.onClicked.addListener(async (tab) => {
         current.playing = true;
         void badge('ON', 'Stop floating YouTube video');
       }
+      if (playbackCommands.has(message.type)) {
+        void chrome.scripting.executeScript({
+          target: { tabId: current.tabId },
+          func: controlPlayer,
+          args: [message.type]
+        }).catch((error) => console.warn('Could not control the YouTube video:', error));
+        return;
+      }
       current.camera?.postMessage(message);
     });
     const response = await chrome.runtime.sendMessage({ type: 'start-capture', streamId, crop });
     if (!response?.ok) throw new Error(response?.error || 'Could not start capturing the tab.');
   } catch (error) {
     if (current) stop(current, error.message);
-    else await badge('ERR', error.message);
+    else {
+      if (styles) await chrome.scripting.removeCSS(styles).catch(() => {});
+      await badge('ERR', error.message);
+    }
   } finally {
     busy = false;
   }
