@@ -1,6 +1,6 @@
 # Brave Space PiP
 
-Brave Space PiP keeps a YouTube watch tab playing in Brave with its existing Shields settings. When you click the extension, a native Mac panel displays the video itself. Audio comes from the original Brave tab.
+Brave Space PiP keeps a web video tab playing in Brave with its existing Shields settings. When you click the extension, a native Mac panel displays the video itself. Audio comes from the original Brave tab.
 
 ## Install the prototype
 
@@ -13,7 +13,7 @@ You need Brave for macOS 13 or later and the Xcode command-line tools. The helpe
    ./mac/install.sh YOUR_EXTENSION_ID
    ```
 
-3. Play a video on `www.youtube.com` and wait for the player to load. Click **Brave Space PiP** in the extension menu or pin it to the toolbar. On first use, read the setup screen, choose **Allow local capture**, and click the toolbar button again. Switch to any full-screen Mac app.
+3. Play a video on an HTTPS page and wait for the player to load. Click **Brave Space PiP** in the extension menu or pin it to the toolbar. On first use, read the setup screen, choose **Allow local capture**, and click the toolbar button again. Switch to any full-screen Mac app.
 4. Hover over the video to reveal play/pause and the 10-second seek buttons. Drag any window edge or corner to resize the panel at the video’s aspect ratio. Use the captions button to toggle YouTube captions when available. **Return to Brave** closes the panel and focuses the original tab. Drag the video to snap the panel to the nearest corner. Hold Command while starting the drag to place it freely. Use the standard Mac window buttons to close, minimize, or enter full screen. Click the extension again to stop. If the helper is missing or out of date, the extension opens setup with a download link. For other problems, hover over **ERR** on the toolbar to read the error. If Brave cannot find the helper just after installation, restart the browser and retry.
 
 The installer places the locally signed helper in `~/Applications` and registers its exact extension ID under the Chrome-compatible per-user Native Messaging directory that Brave uses on macOS. The helper does not need to be launched separately.
@@ -36,9 +36,9 @@ Read the [privacy policy](PRIVACY.md) for details on local capture and storage.
 
 ## Data and limits
 
-Capture starts on a toolbar click and stops on browser navigation, tab close, or overlay close. The extension reads the YouTube video element and sends compressed frames over Brave’s local Native Messaging pipe to the helper. A separate low-resolution tab capture keeps Brave rendering in the background, and its pixels are discarded. It does not capture audio, create recordings, or send frames to a server.
+Capture starts on a toolbar click and stops on browser navigation, tab close, or overlay close. The extension reads the selected video element and sends compressed frames over Brave’s local Native Messaging pipe to the helper. A separate low-resolution tab capture keeps Brave rendering in the background, and its pixels are discarded. It does not capture audio, create recordings, or send frames to a server.
 
-The prototype supports desktop YouTube watch pages. The panel shows video pixels without YouTube’s surrounding interface. It delivers frames as the source presents them, up to 960 × 540 pixels, and drops frames if the helper falls behind. Protected videos may be unavailable for capture.
+The extension picks a visible video in the main page, preferring a playing video. It can work with standard HTML5 players on sites like YouTube, Instagram, and X. The captions button is available on supported YouTube watch pages. The panel shows video pixels without YouTube’s surrounding interface. It delivers frames as the source presents them, up to 960 × 540 pixels, and drops frames if the helper falls behind. Videos inside embedded frames and videos that block frame copying may be unavailable for capture.
 
 ## Checks
 

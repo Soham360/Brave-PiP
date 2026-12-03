@@ -23,12 +23,37 @@ function seekVideo(video, offset) {
   video.currentTime = direction > 0 ? ranges.end(ranges.length - 1) : ranges.start(0);
 }
 
-// This script runs inside the selected YouTube tab.
-;(() => {
-  const video = document.querySelector('#movie_player video');
-  if (!video?.videoWidth || !video.requestVideoFrameCallback) return;
+// Choose a visible playing video first. This keeps feed previews from winning over the video you opened.
+function selectVideo(videos, viewportWidth, viewportHeight) {
+  let selected;
+  let selectedRank = -1;
+  let selectedArea = 0;
+  for (const video of videos) {
+    if (!video.videoWidth || !video.requestVideoFrameCallback || video.ended ||
+        video.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) continue;
+    const bounds = video.getBoundingClientRect();
+    const width = Math.max(0, Math.min(bounds.right, viewportWidth) - Math.max(bounds.left, 0));
+    const height = Math.max(0, Math.min(bounds.bottom, viewportHeight) - Math.max(bounds.top, 0));
+    const area = width * height;
+    if (!area) continue;
+    const rank = video.paused ? 0 : video.muted ? 1 : 2;
+    if (rank > selectedRank || (rank === selectedRank && area > selectedArea)) {
+      selected = video;
+      selectedRank = rank;
+      selectedArea = area;
+    }
+  }
+  return selected;
+}
 
-  const port = chrome.runtime.connect({ name: 'youtube-video' });
+// This script runs only inside the tab selected by the user.
+;(() => {
+  const isYouTube = location.origin === 'https://www.youtube.com' && location.pathname === '/watch';
+  const player = isYouTube ? document.querySelector('#movie_player') : null;
+  const video = selectVideo((player || document).querySelectorAll('video'), innerWidth, innerHeight);
+  if (!video) return;
+
+  const port = chrome.runtime.connect({ name: 'web-video' });
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { alpha: false });
   let active = true;
@@ -37,7 +62,7 @@ function seekVideo(video, offset) {
   let pending = 0;
   let callback;
   let reportedState;
-  const captionButton = () => document.querySelector('#movie_player .ytp-subtitles-button');
+  const captionButton = () => player?.querySelector('.ytp-subtitles-button');
   let observedButton = null;
   let captionsEnabled = false;
   let redrawCaptions = false;
@@ -79,7 +104,7 @@ function seekVideo(video, offset) {
   // Captions sit on top of the web video. Draw the words into our copy of the picture.
   function drawCaptions(width, height) {
     if (!captionsEnabled) return;
-    const windows = document.querySelectorAll('#movie_player .caption-window');
+    const windows = player.querySelectorAll('.caption-window');
     const text = Array.from(windows, (window) => window.innerText.trim()).filter(Boolean).join('\n');
     if (!text) return;
 
@@ -120,7 +145,7 @@ function seekVideo(video, offset) {
 
   // A paused video can still gain or lose captions, so watch for text changes too.
   const playerObserver = new MutationObserver((changes) => {
-    if (!video.isConnected) fail(new Error('YouTube replaced the source player. Restart Picture-in-Picture.'));
+    if (!video.isConnected) fail(new Error('The site replaced the source player. Restart Picture-in-Picture.'));
     else if (captionsEnabled && video.paused && video.readyState >= 2 &&
         changes.some(({ target }) => (target.parentElement?.closest('.ytp-caption-window-container') ||
                                        target.closest?.('.ytp-caption-window-container')))) {
@@ -128,8 +153,9 @@ function seekVideo(video, offset) {
       paintFrame();
     }
   });
-  const player = video.closest('#movie_player');
-  if (player) playerObserver.observe(player, { childList: true, subtree: true, characterData: true });
+  playerObserver.observe(player || document.documentElement, {
+    childList: true, subtree: true, characterData: Boolean(player)
+  });
 
   // Wait for each new picture from the video instead of asking for frames on a fixed timer.
   function frame() {
@@ -157,7 +183,7 @@ function seekVideo(video, offset) {
         if (!active) return;
         if (!blob) {
           encoding = false;
-          fail(new Error('Could not encode the YouTube video frame.'));
+          fail(new Error('Could not encode the video frame.'));
           return;
         }
         // Send the compressed picture as text because the browser connection carries JSON.
@@ -176,8 +202,11 @@ function seekVideo(video, offset) {
         reader.onerror = () => fail(new Error('Could not read the encoded frame.'));
         reader.readAsDataURL(blob);
       }, 'image/jpeg', 0.72);
-    } catch {
-      fail(new Error('Brave could not capture pixels from this video.'));
+    } catch (error) {
+      const message = error.name === 'SecurityError'
+        ? 'This site does not allow copying frames from this video.'
+        : 'Brave could not capture pixels from this video.';
+      fail(new Error(message));
     }
   }
 

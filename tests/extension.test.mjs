@@ -47,7 +47,7 @@ function workerHarness({ consent = true, protocolVersion = "1", autoReady = true
         return { ok: true };
       }
     },
-    storage: { local: { get: async () => ({ captureConsent: consent }) } },
+    storage: { local: { get: async () => ({ webVideoCaptureConsent: consent }) } },
     tabCapture: { getMediaStreamId: async () => 'mock-stream' },
     scripting: { executeScript: async () => [{ result: true }] },
     tabs: { onUpdated: event(), onRemoved: event(), create: async ({ url }) => { setupTabs.push(url); } }
@@ -70,7 +70,7 @@ const watchTab = { id: 17, url: 'https://www.youtube.com/watch?v=example' };
 const sourceSender = { tab: { id: 17 }, frameId: 0, origin: 'https://www.youtube.com' };
 
 test('playback seeks stay within live ranges and clamp at VOD endpoints', () => {
-  const context = vm.createContext({ document: { querySelector: () => null } });
+  const context = vm.createContext({ location: { origin: 'https://example.com' }, innerWidth: 800, innerHeight: 600, document: { querySelectorAll: () => [] } });
   load('source.js', context);
   const ranges = [[100, 120], [135, 146]];
   const seekable = { length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] };
@@ -142,7 +142,7 @@ test('stale keepalive and subframe ports cannot attach to the current session', 
   const actual = port(`tab-keepalive:${harness.streamRequest.id}`, { url: chrome.runtime.getURL('capture.html') });
   chrome.runtime.onConnect.fire(actual);
   assert.notEqual(actual.disconnected, true);
-  const subframe = port('youtube-video', { ...sourceSender, frameId: 1 });
+  const subframe = port('web-video', { ...sourceSender, frameId: 1 });
   chrome.runtime.onConnect.fire(subframe);
   assert.equal(subframe.disconnected, true);
 });
@@ -152,7 +152,7 @@ test('playback reports a stalled helper only while frames are awaiting acknowled
   const { chrome, native, timers, ui } = workerHarness();
   await chrome.action.onClicked.fire(watchTab);
   native.onMessage.fire({ type: 'ready' });
-  const source = port('youtube-video', sourceSender);
+  const source = port('web-video', sourceSender);
   chrome.runtime.onConnect.fire(source);
   source.onMessage.fire({ type: 'frame', jpeg: 'AQID' });
   native.onMessage.fire({ type: 'ack' });
@@ -204,4 +204,38 @@ test('return to Brave activates the original tab and focuses its current window'
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, [['tab', watchTab.id, true], ['window', 42, true]]);
   assert.equal(native.disconnected, true);
+});
+
+test('feed selection prefers visible playing video and ignores hidden or ended clips', () => {
+  const context = vm.createContext({ location: { origin: 'https://example.com' },
+    innerWidth: 800, innerHeight: 600, document: { querySelectorAll: () => [] } });
+  load('source.js', context);
+  function visible(right, attributes = {}) {
+    return { videoWidth: 640, requestVideoFrameCallback() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, right, bottom: 300 }), ...attributes };
+  }
+  const paused = visible(800, { paused: true });
+  const muted = visible(700, { muted: true });
+  const playing = visible(400);
+  const hidden = visible(800, { checkVisibility: () => false });
+  const offscreen = visible(800, { getBoundingClientRect: () => ({ left: 900, top: 0, right: 1300, bottom: 300 }) });
+  assert.equal(context.selectVideo([paused, muted, hidden, offscreen, playing], 800, 600), playing);
+  assert.equal(context.selectVideo([hidden, offscreen, paused], 800, 600), paused);
+  assert.equal(context.selectVideo([hidden, offscreen, visible(800, { ended: true })], 800, 600), undefined);
+});
+
+test('a non-YouTube player can connect only from its selected tab and origin', async () => {
+  for (const origin of ['https://www.instagram.com', 'https://x.com', 'https://vimeo.com']) {
+    const { chrome, native } = workerHarness();
+    const tab = { id: 9, url: origin + '/video' };
+    await chrome.action.onClicked.fire(tab);
+    const wrong = port('web-video', { tab: { id: 9 }, frameId: 0, origin: 'https://example.com' });
+    chrome.runtime.onConnect.fire(wrong);
+    assert.equal(wrong.disconnected, true);
+    const source = port('web-video', { tab: { id: 9 }, frameId: 0, origin });
+    chrome.runtime.onConnect.fire(source);
+    assert.equal(source.messages[0].type, 'ready');
+    source.onMessage.fire({ type: 'frame', jpeg: 'AQID' });
+    assert.equal(native.messages[0].jpeg, 'AQID');
+  }
 });

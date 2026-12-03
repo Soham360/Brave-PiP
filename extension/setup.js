@@ -15,14 +15,14 @@ function showNextStep() {
   instructions.hidden = false;
 }
 
-chrome.storage.local.get('captureConsent').then(({ captureConsent }) => {
-  if (captureConsent === true) showNextStep();
+chrome.storage.local.get('webVideoCaptureConsent').then(({ webVideoCaptureConsent }) => {
+  if (webVideoCaptureConsent === true) showNextStep();
 });
 
 allow.addEventListener('click', async () => {
   allow.disabled = true;
   try {
-    await chrome.storage.local.set({ captureConsent: true });
+    await chrome.storage.local.set({ webVideoCaptureConsent: true });
     showNextStep();
   } catch {
     status.textContent = 'Could not save your choice. Try again.';
