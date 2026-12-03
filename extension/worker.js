@@ -2,8 +2,17 @@
 const host = 'com.bravespacepip.player';
 let session;
 let creatingOffscreen;
-const commands = new Set(['ready', 'ack', 'toggle', 'back-10', 'forward-10']);
+const commands = new Set(['ack', 'toggle', 'back-10', 'forward-10']);
 const title = 'Start or stop floating YouTube video';
+
+function showSetup(reason) {
+  return chrome.tabs.create({ url: chrome.runtime.getURL('setup.html') + reason });
+}
+
+function helperNeedsSetup(current, reason, error) {
+  stop(current, error);
+  void showSetup(reason).catch(() => {});
+}
 
 // Click YouTube’s own captions button so its settings and our overlay stay in sync.
 function toggleYouTubeCaptions() {
@@ -36,6 +45,7 @@ function stop(current, error) {
   session = undefined;
   clearTimeout(current.timeout);
   clearTimeout(current.ackTimeout);
+  current.finishHandshake?.(false);
   current.native?.disconnect();
   current.source?.disconnect();
   current.keepalive?.disconnect();
@@ -47,6 +57,13 @@ chrome.action.onClicked.addListener(async (tab) => {
     stop(session);
     return;
   }
+  const { captureConsent } = await chrome.storage.local.get('captureConsent');
+  if (captureConsent !== true) {
+    await showSetup('');
+    return;
+  }
+  if (session) return;
+
   const page = tab.url ? new URL(tab.url) : null;
   if (!Number.isInteger(tab.id) || page?.origin !== 'https://www.youtube.com' || page.pathname !== '/watch') {
     await badge('ERR', 'Open a YouTube watch page first.');
@@ -56,20 +73,34 @@ chrome.action.onClicked.addListener(async (tab) => {
   // Remember which tab owns the window so controls never affect another video.
   const current = { tabId: tab.id, pendingFrames: 0, id: crypto.randomUUID() };
   session = current;
-  current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the YouTube tab.'), 10000);
   try {
-    await ensureOffscreen();
-    if (session !== current) return;
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-    if (session !== current) return;
     const native = chrome.runtime.connectNative(host);
     current.native = native;
+    const handshake = new Promise((resolve) => { current.finishHandshake = resolve; });
+    current.timeout = setTimeout(() => {
+      helperNeedsSetup(current, '?helper=unavailable', 'The Mac helper did not respond.');
+    }, 5000);
     native.onDisconnect.addListener(() => {
       const error = chrome.runtime.lastError?.message;
-      stop(current, error || 'The Mac helper closed unexpectedly.');
+      if (session !== current) return;
+      if (!current.ready) {
+        helperNeedsSetup(current, '?helper=unavailable', 'Install or update the Mac helper.');
+      } else {
+        stop(current, error || 'The Mac helper closed unexpectedly.');
+      }
     });
     native.onMessage.addListener((message) => {
       if (session !== current) return;
+      if (message.type === 'ready' && !current.ready) {
+        if (message.protocolVersion !== '1') {
+          helperNeedsSetup(current, '?helper=update', 'Update the Mac helper.');
+        } else {
+          current.ready = true;
+          current.finishHandshake(true);
+        }
+        return;
+      }
+      if (!current.ready) return;
       if (message.type === 'closed') {
         stop(current);
         return;
@@ -92,7 +123,6 @@ chrome.action.onClicked.addListener(async (tab) => {
         return;
       }
       if (!commands.has(message.type)) return;
-      if (message.type === 'ready') current.ready = true;
       if (message.type === 'ack') {
         current.pendingFrames = Math.max(0, current.pendingFrames - 1);
         clearTimeout(current.ackTimeout);
@@ -107,6 +137,14 @@ chrome.action.onClicked.addListener(async (tab) => {
       current.source?.postMessage(message);
     });
 
+    if (!await handshake || session !== current) return;
+    clearTimeout(current.timeout);
+    current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the YouTube tab.'), 10000);
+    await ensureOffscreen();
+    if (session !== current) return;
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    if (session !== current) return;
+
     // The capture keeps the tab drawing when another app is in front.
     // A separate script reads the actual video frames.
     const response = await chrome.runtime.sendMessage({ type: 'keep-tab-active', streamId, id: current.id });
@@ -115,7 +153,9 @@ chrome.action.onClicked.addListener(async (tab) => {
     const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['source.js'] });
     if (!result?.result) throw new Error('Start playing a YouTube video first.');
   } catch (error) {
-    stop(current, error.message);
+    if (session !== current) return;
+    if (!current.ready) helperNeedsSetup(current, '?helper=unavailable', 'Install or update the Mac helper.');
+    else stop(current, error.message);
   }
 });
 
@@ -127,8 +167,8 @@ function watchForAck(current) {
 // Accept connections from the selected YouTube page and this session’s hidden page.
 chrome.runtime.onConnect.addListener((port) => {
   const current = session;
-  const source = port.name === 'youtube-video' && port.sender?.tab?.id === current?.tabId &&
-    port.sender.frameId === 0 && port.sender.origin === 'https://www.youtube.com' && !current?.source;
+  const source = current?.native && port.name === 'youtube-video' && port.sender?.tab?.id === current.tabId &&
+    port.sender?.frameId === 0 && port.sender.origin === 'https://www.youtube.com' && !current?.source;
   const keepalive = port.name === `tab-keepalive:${current?.id}` && port.sender?.url === chrome.runtime.getURL('capture.html') &&
     !current?.keepalive;
   if (!current || (!source && !keepalive)) {

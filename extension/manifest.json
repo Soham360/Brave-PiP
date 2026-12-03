@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Brave Space PiP",
-  "version": "0.4.0",
-  "description": "Float the current YouTube video over macOS full-screen apps using a local helper.",
+  "version": "0.4.1",
+  "description": "Float the current YouTube video over macOS full-screen apps with a required Mac helper.",
   "minimum_chrome_version": "116",
-  "permissions": ["activeTab", "scripting", "tabCapture", "offscreen", "nativeMessaging"],
+  "permissions": ["activeTab", "scripting", "tabCapture", "offscreen", "nativeMessaging", "storage"],
   "background": {"service_worker": "worker.js"},
   "action": {"default_title": "Start or stop floating YouTube video"}
 }

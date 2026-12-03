@@ -56,8 +56,10 @@ func decodeVideoFrame(_ data: Data) -> NSImage? {
 // Keep button commands and frame replies from getting mixed together on the way back to Brave.
 let outputLock = NSLock()
 
-func send(_ type: String) throws {
-    let data = try JSONEncoder().encode(["type": type])
+func send(_ type: String, protocolVersion: String? = nil) throws {
+    var message = ["type": type]
+    message["protocolVersion"] = protocolVersion
+    let data = try JSONEncoder().encode(message)
     var size = UInt32(data.count).littleEndian
     var packet = withUnsafeBytes(of: &size) { Data($0) }
     packet.append(data)
@@ -165,7 +167,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Read and decode frames away from the main thread so the window stays responsive.
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try send("ready")
+                try send("ready", protocolVersion: "1")
                 while let frame = try readFrame(from: .standardInput) {
                     if frame.type == "state" {
                         DispatchQueue.main.async { self.updateControls(from: frame) }

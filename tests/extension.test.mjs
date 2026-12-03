@@ -21,11 +21,12 @@ function port(name, sender = {}) {
 }
 
 // These stand-ins let us test browser events without opening Brave.
-function workerHarness() {
+function workerHarness({ consent = true, protocolVersion = "1", autoReady = true } = {}) {
   const native = port('native');
   const timers = new Set();
   const ui = { title: '', badge: '' };
   let streamRequest;
+  const setupTabs = [];
   let nextSessionId = 0;
   const chrome = {
     action: {
@@ -37,15 +38,19 @@ function workerHarness() {
       onConnect: event(),
       getURL: (path) => `chrome-extension://test/${path}`,
       getContexts: async () => [{}],
-      connectNative: () => native,
+      connectNative: () => {
+        if (autoReady) queueMicrotask(() => native.onMessage.fire({ type: 'ready', protocolVersion }));
+        return native;
+      },
       sendMessage: async (message) => {
         streamRequest = message;
         return { ok: true };
       }
     },
+    storage: { local: { get: async () => ({ captureConsent: consent }) } },
     tabCapture: { getMediaStreamId: async () => 'mock-stream' },
     scripting: { executeScript: async () => [{ result: true }] },
-    tabs: { onUpdated: event(), onRemoved: event() }
+    tabs: { onUpdated: event(), onRemoved: event(), create: async ({ url }) => { setupTabs.push(url); } }
   };
 
   load('worker.js', {
@@ -58,7 +63,7 @@ function workerHarness() {
     clearTimeout(timer) { timers.delete(timer); }
   });
 
-  return { chrome, native, timers, ui, get streamRequest() { return streamRequest; } };
+  return { chrome, native, timers, ui, setupTabs, get streamRequest() { return streamRequest; } };
 }
 
 const watchTab = { id: 17, url: 'https://www.youtube.com/watch?v=example' };
@@ -90,19 +95,41 @@ test('capture startup reports the actual browser failure', async () => {
   assert.equal(ui.title, 'Capture is already active');
 });
 
-// Cancel while the browser is still setting up to check that no helper starts by mistake.
-test('a stopped startup cannot connect to the helper after a later await', async () => {
-  const harness = workerHarness();
-  const { chrome } = harness;
-  let resolveContexts;
-  let started = false;
-  chrome.runtime.getContexts = () => new Promise((resolve) => { resolveContexts = resolve; });
-  chrome.runtime.connectNative = () => { started = true; };
-  const opening = chrome.action.onClicked.fire(watchTab);
+test('the first click explains capture before opening the helper or requesting a stream', async () => {
+  const { chrome, setupTabs } = workerHarness({ consent: false });
+  chrome.runtime.connectNative = () => assert.fail('The helper started before consent');
+  chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started before consent');
   await chrome.action.onClicked.fire(watchTab);
-  resolveContexts([{}]);
+  assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html']);
+});
+
+test('an outdated helper opens setup without starting capture', async () => {
+  const { chrome, setupTabs, ui } = workerHarness({ protocolVersion: '0' });
+  chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started before the helper was ready');
+  await chrome.action.onClicked.fire(watchTab);
+  assert.equal(ui.title, 'Update the Mac helper.');
+  assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html?helper=update']);
+});
+
+test('a missing helper opens setup without starting capture', async () => {
+  const { chrome, native, setupTabs } = workerHarness({ autoReady: false });
+  chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started before the helper was ready');
+  const opening = chrome.action.onClicked.fire(watchTab);
+  await new Promise((resolve) => setImmediate(resolve));
+  native.onDisconnect.fire();
   await opening;
-  assert.equal(started, false);
+  assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html?helper=unavailable']);
+});
+
+test('cancel during the helper check prevents the video from starting', async () => {
+  const { chrome, native, ui } = workerHarness({ autoReady: false });
+  chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started after cancellation');
+  const opening = chrome.action.onClicked.fire(watchTab);
+  await new Promise((resolve) => setImmediate(resolve));
+  await chrome.action.onClicked.fire(watchTab);
+  await opening;
+  assert.equal(ui.badge, '');
+  assert.equal(native.disconnected, true);
 });
 
 test('stale keepalive and subframe ports cannot attach to the current session', async () => {

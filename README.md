@@ -13,10 +13,26 @@ You need Brave for macOS 13 or later and the Xcode command-line tools. The helpe
    ./mac/install.sh YOUR_EXTENSION_ID
    ```
 
-3. Play a video on `www.youtube.com` and wait for the player to load. Click **Brave Space PiP** in the extension menu or pin it to the toolbar. Switch to any full-screen Mac app.
-4. Hover over the video to reveal play/pause and the 10-second seek buttons. Drag any window edge or corner to resize the panel at the video’s aspect ratio. Use the captions button to toggle YouTube captions when available. **Return to Brave** closes the panel and focuses the original tab. Drag the video to snap the panel to the nearest corner. Hold Command while starting the drag to place it freely. Use the standard Mac window buttons to close, minimize, or enter full screen. Click the extension again to stop. If the toolbar shows **ERR**, hover over it to see the error. If Brave cannot find the helper just after installation, restart the browser and retry.
+3. Play a video on `www.youtube.com` and wait for the player to load. Click **Brave Space PiP** in the extension menu or pin it to the toolbar. On first use, read the setup screen, choose **Allow local capture**, and click the toolbar button again. Switch to any full-screen Mac app.
+4. Hover over the video to reveal play/pause and the 10-second seek buttons. Drag any window edge or corner to resize the panel at the video’s aspect ratio. Use the captions button to toggle YouTube captions when available. **Return to Brave** closes the panel and focuses the original tab. Drag the video to snap the panel to the nearest corner. Hold Command while starting the drag to place it freely. Use the standard Mac window buttons to close, minimize, or enter full screen. Click the extension again to stop. If the helper is missing or out of date, the extension opens setup with a download link. For other problems, hover over **ERR** on the toolbar to read the error. If Brave cannot find the helper just after installation, restart the browser and retry.
 
 The installer places the locally signed helper in `~/Applications` and registers its exact extension ID under the Chrome-compatible per-user Native Messaging directory that Brave uses on macOS. The helper does not need to be launched separately.
+
+## Build the Web Store helper installer
+
+Upload the contents of the extension directory to the Chrome Web Store as a draft. Use the assigned **Item ID** for the signed package.
+
+```sh
+PIP_APP_SIGNING_IDENTITY='Developer ID Application: …' \
+PIP_INSTALLER_SIGNING_IDENTITY='Developer ID Installer: …' \
+./mac/build-package.sh YOUR_STORE_ITEM_ID Brave-Space-PiP.pkg
+```
+
+The package includes an Intel and Apple silicon helper and registers the exact item ID for all local users. Installation requires a Mac administrator. On a Mac that already has the development helper installed, its per-user registration can take precedence. Test the store build on a clean account. Running the build without signing identities produces a local test package.
+
+Notarize and staple the signed package before attaching it to a GitHub release. In reviewer instructions, link to that release, specify macOS 13 or later, and explain how to install the helper, approve local capture, test a public YouTube video over another full-screen app, and close the overlay to stop capture.
+
+Read the [privacy policy](PRIVACY.md) for details on local capture and storage.
 
 ## Data and limits
 
