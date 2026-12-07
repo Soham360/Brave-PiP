@@ -86,6 +86,15 @@ func cornerOrigin(for frame: NSRect, in visibleFrame: NSRect) -> NSPoint {
                    y: frame.midY < visibleFrame.midY ? bottom : top)
 }
 
+// Fit a saved window on a connected display without stretching the video.
+func fittedWindow(width: CGFloat, aspect: CGFloat, origin: NSPoint, in screen: NSRect) -> NSRect {
+    let width = min(width, screen.width, screen.height * aspect)
+    let height = width / aspect
+    return NSRect(x: min(max(origin.x, screen.minX), screen.maxX - width),
+                  y: min(max(origin.y, screen.minY), screen.maxY - height),
+                  width: width, height: height)
+}
+
 // Scale up without stretching. A screen with a different shape crops the outer edges.
 func fullscreenVideoRect(image: NSSize, in bounds: NSRect) -> NSRect {
     guard image.width > 0, image.height > 0 else { return bounds }
@@ -147,6 +156,12 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var videoAspect: CGSize = .zero
     private var wantsVisible = true
     private var restoredFrame: NSRect?
+    private let preferences = UserDefaults(suiteName: "com.bravespacepip.player")
+    private var savedFrame: NSRect? {
+        guard let value = preferences?.string(forKey: "windowFrame") else { return nil }
+        let frame = NSRectFromString(value)
+        return frame.width > 0 && frame.height > 0 ? frame : nil
+    }
     private var hoverTimer: Timer?
     private var hovering: Bool?
     // These Mac settings let the window float above other apps, including full-screen apps.
@@ -191,11 +206,6 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         RunLoop.main.add(timer, forMode: .common)
         hoverTimer = timer
-        if let screen = NSScreen.main {
-            panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - panel.frame.width - 24,
-                                         y: screen.visibleFrame.minY + 24))
-        }
-
         // Read and decode frames away from the main thread so the window stays responsive.
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -361,16 +371,33 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.contentMinSize = NSSize(width: max(225, 100 * aspect),
                                           height: max(100, 225 / aspect))
             if restoredFrame == nil {
-                let width = first ? min(400, 420 * aspect) : panel.contentView?.bounds.width ?? 400
-                let constrained = max(width, panel.contentMinSize.width)
-                panel.setContentSize(NSSize(width: constrained, height: constrained / aspect))
+                let previous = first ? savedFrame : panel.frame
+                let screen = previous.flatMap { frame in
+                    NSScreen.screens.first { $0.visibleFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) }
+                } ?? NSScreen.main
+                if let visible = screen?.visibleFrame {
+                    let requested = previous?.width ?? min(400, 420 * aspect)
+                    let width = max(requested, panel.contentMinSize.width)
+                    let initial = NSPoint(x: visible.maxX - width - 24, y: visible.minY + 24)
+                    panel.setFrame(fittedWindow(width: width, aspect: aspect,
+                                                origin: previous?.origin ?? initial, in: visible), display: false)
+                }
             }
         }
         imageView.image = image
         if first && wantsVisible { panel.orderFrontRegardless() }
     }
 
+    private func saveWindowFrame() {
+        guard imageView.image != nil, restoredFrame == nil else { return }
+        preferences?.set(NSStringFromRect(panel.frame), forKey: "windowFrame")
+    }
+
+    func windowDidMove(_ notification: Notification) { saveWindowFrame() }
+    func windowDidEndLiveResize(_ notification: Notification) { saveWindowFrame() }
+
     func windowWillClose(_ notification: Notification) {
+        saveWindowFrame()
         hoverTimer?.invalidate()
         try? send("closed")
         NSApp.terminate(nil)
@@ -396,6 +423,10 @@ func checkProtocol() throws {
                              in: screen) == NSPoint(x: 884, y: 734))
     precondition(cornerOrigin(for: NSRect(x: 100, y: 50, width: 200, height: 100),
                              in: screen) == NSPoint(x: 116, y: 66))
+    precondition(fittedWindow(width: 400, aspect: 2, origin: NSPoint(x: 5000, y: -100),
+                              in: screen) == NSRect(x: 700, y: 50, width: 400, height: 200))
+    precondition(fittedWindow(width: 2000, aspect: 0.5, origin: .zero,
+                              in: screen).size == NSSize(width: 400, height: 800))
     let fill = fullscreenVideoRect(image: NSSize(width: 400, height: 225),
                                    in: NSRect(x: 0, y: 0, width: 1600, height: 1000))
     precondition(abs(fill.width - 16000.0 / 9) < 0.001 && abs(fill.height - 1000) < 0.001 && fill.midX == 800)

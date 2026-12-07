@@ -28,7 +28,7 @@ mkdir -p "$bundle/Contents/MacOS" "$host_dir"
 
 # Build the helper on the release machine so users do not need Xcode.
 for architecture in arm64 x86_64; do
-  xcrun swiftc -O -target "$architecture-apple-macosx13.0" "$script_dir/Player.swift" -o "$staging/$architecture"
+  xcrun swiftc -module-cache-path "$staging/module-cache" -O -target "$architecture-apple-macosx13.0" "$script_dir/Player.swift" -o "$staging/$architecture"
 done
 xcrun lipo -create "$staging/arm64" "$staging/x86_64" -output "$bundle/Contents/MacOS/SpacePiP"
 cp "$script_dir/Info.plist" "$bundle/Contents/Info.plist"

@@ -17,7 +17,7 @@ trap 'rm -rf "$staging"' EXIT
 bundle="$staging/Brave Space PiP.app"
 mkdir -p "$bundle/Contents/MacOS"
 # Build and sign the new copy before touching anything already installed.
-MACOSX_DEPLOYMENT_TARGET=13.0 xcrun swiftc -O "$script_dir/Player.swift" -o "$bundle/Contents/MacOS/SpacePiP"
+MACOSX_DEPLOYMENT_TARGET=13.0 xcrun swiftc -module-cache-path "$staging/module-cache" -O "$script_dir/Player.swift" -o "$bundle/Contents/MacOS/SpacePiP"
 cp "$script_dir/Info.plist" "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle"
 mkdir -p "$HOME/Applications" "$host_dir"

@@ -2,16 +2,22 @@
 const host = 'com.bravespacepip.player';
 let session;
 let creatingOffscreen;
+let statusMessage = "";
 const commands = new Set(['ack', 'toggle', 'back-10', 'forward-10']);
 const title = 'Start or stop floating video';
 
-function showSetup(reason) {
-  return chrome.tabs.create({ url: chrome.runtime.getURL('setup.html') + reason });
-}
-
-function helperNeedsSetup(current, reason, error) {
-  stop(current, error);
-  void showSetup(reason).catch(() => {});
+async function openBrowserPiP(tabId) {
+  try {
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId }, files: ['video.js', 'browser-pip.js']
+    });
+    if (!injection?.result?.ok) throw new Error(injection?.result?.error || 'Browser PiP could not start.');
+    await badge('');
+    return injection.result;
+  } catch (error) {
+    await badge('ERR', error.message);
+    return { error: error.message };
+  }
 }
 
 // Click YouTube’s own captions button so its settings and our overlay stay in sync.
@@ -35,7 +41,26 @@ async function ensureOffscreen() {
   await creatingOffscreen;
 }
 
+function releaseKeepalive(current) {
+  const port = current.keepalive;
+  current.keepalive = undefined;
+  port?.disconnect();
+}
+
+async function startKeepalive(current) {
+  await ensureOffscreen();
+  if (session !== current || (current.automatic && !current.visible)) return;
+  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: current.tabId });
+  if (session !== current || (current.automatic && !current.visible)) return;
+  const response = await chrome.runtime.sendMessage({
+    type: 'keep-tab-active', streamId, id: current.id, display: current.display
+  });
+  if (session !== current || (current.automatic && !current.visible)) return;
+  if (!response?.ok) throw new Error(response?.error || 'Could not keep the selected tab active.');
+}
+
 async function badge(text, tooltip = title) {
+  statusMessage = text === 'ERR' ? tooltip : '';
   await Promise.all([chrome.action.setBadgeText({ text }), chrome.action.setTitle({ title: tooltip })]);
 }
 
@@ -48,43 +73,54 @@ function stop(current, error) {
   current.finishHandshake?.(false);
   current.native?.disconnect();
   current.source?.disconnect();
-  current.keepalive?.disconnect();
+  releaseKeepalive(current);
   void badge(error ? 'ERR' : '', error || title);
 }
 
-chrome.action.onClicked.addListener(async (tab) => {
+async function togglePiP(tab, { mode, choice, automatic }) {
   if (session) {
     stop(session);
-    return;
+    if (mode !== 'browser') return;
   }
-  const { webVideoCaptureConsent, automaticPiP } = await chrome.storage.local.get(['webVideoCaptureConsent', 'automaticPiP']);
-  if (webVideoCaptureConsent !== true) {
-    await showSetup('');
-    return;
-  }
-  if (session) return;
-
   const page = tab.url ? new URL(tab.url) : null;
   if (!Number.isInteger(tab.id) || page?.protocol !== 'https:') {
     await badge('ERR', 'Open an HTTPS page with a video first.');
-    return;
+    return { error: statusMessage };
   }
 
+  async function prepareChoice() {
+    if (choice) {
+      const [selection] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id }, func: (id) => {
+          globalThis.spacePiPChoice = globalThis.spacePiPVideos?.get(id);
+          return !id || Boolean(globalThis.spacePiPChoice?.isConnected);
+        }, args: [choice]
+      });
+      if (choice && !selection?.result) return { error: 'The video changed. Reopen the menu to pick it again.' };
+    }
+    return null;
+  }
+
+  if (mode === 'browser') return (await prepareChoice()) || openBrowserPiP(tab.id);
+
+  await chrome.storage.local.set({ webVideoCaptureConsent: true, automaticPiP: automatic });
+  if (session) return;
+
   // Remember which tab owns the window so controls never affect another video.
-  const current = { tabId: tab.id, automatic: automaticPiP === true, pendingFrames: 0, origin: page.origin, youtube: page.origin === 'https://www.youtube.com' && page.pathname === '/watch', id: crypto.randomUUID() };
+  const current = { tabId: tab.id, automatic: automatic === true, pendingFrames: 0, origin: page.origin, youtube: page.origin === 'https://www.youtube.com' && page.pathname === '/watch', id: crypto.randomUUID() };
   session = current;
   try {
     const native = chrome.runtime.connectNative(host);
     current.native = native;
     const handshake = new Promise((resolve) => { current.finishHandshake = resolve; });
     current.timeout = setTimeout(() => {
-      helperNeedsSetup(current, '?helper=unavailable', 'The Mac helper did not respond.');
+      stop(current, 'The Mac helper did not respond.');
     }, 5000);
     native.onDisconnect.addListener(() => {
       const error = chrome.runtime.lastError?.message;
       if (session !== current) return;
       if (!current.ready) {
-        helperNeedsSetup(current, '?helper=unavailable', 'Install or update the Mac helper.');
+        stop(current, 'Install or update the Mac helper.');
       } else {
         stop(current, error || 'The Mac helper closed unexpectedly.');
       }
@@ -93,7 +129,7 @@ chrome.action.onClicked.addListener(async (tab) => {
       if (session !== current) return;
       if (message.type === 'ready' && !current.ready) {
         if (message.protocolVersion !== '1' || (current.automatic && message.visibilityControl !== '1')) {
-          helperNeedsSetup(current, '?helper=update', 'Update the Mac helper.');
+          stop(current, 'Update the Mac helper.');
         } else {
           current.ready = true;
           if (current.automatic) {
@@ -119,7 +155,10 @@ chrome.action.onClicked.addListener(async (tab) => {
         return;
       }
       if (message.type === 'captions') {
-        if (!current.youtube) return;
+        if (!current.youtube) {
+          current.source?.postMessage({ type: 'captions' });
+          return;
+        }
         void chrome.scripting.executeScript({
           target: { tabId: current.tabId },
           world: 'MAIN',
@@ -143,31 +182,93 @@ chrome.action.onClicked.addListener(async (tab) => {
       current.source?.postMessage(message);
     });
 
-    if (!await handshake || session !== current) return;
-    clearTimeout(current.timeout);
-    current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the selected tab.'), 10000);
-    await ensureOffscreen();
+    if (!await handshake || session !== current) return { error: statusMessage };
+    const choiceError = await prepareChoice();
     if (session !== current) return;
-    // Older Chromium builds use this capture size to lay out full-screen web videos.
-    const [{ result: display }] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id }, func: () => ({ width: screen.width, height: screen.height })
+    if (choiceError) throw new Error(choiceError.error);
+    const [selected] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id }, files: ['video.js', 'select-source.js']
     });
     if (session !== current) return;
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    if (!selected?.result) throw new Error('No playable video was found in this tab. If it just loaded, try again.');
+    current.documentId = selected.documentId;
+    const target = { tabId: tab.id, documentIds: [current.documentId] };
+    clearTimeout(current.timeout);
+    current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the selected tab.'), 10000);
+    // Older Chromium builds use this capture size to lay out full-screen web videos.
+    const [{ result: display }] = await chrome.scripting.executeScript({
+      target, func: () => ({ width: screen.width, height: screen.height })
+    });
     if (session !== current) return;
-
-    // The capture keeps the tab drawing when another app is in front.
-    // A separate script reads the actual video frames.
-    const response = await chrome.runtime.sendMessage({ type: 'keep-tab-active', streamId, id: current.id, display });
+    current.display = display;
+    // Auto mode leaves the foreground tab uncaptured so the site can enter real fullscreen.
+    if (current.automatic) await ensureOffscreen();
+    else await startKeepalive(current);
     if (session !== current) return;
-    if (!response?.ok) throw new Error(response?.error || 'Could not keep the selected tab active.');
-    const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['source.js'] });
-    if (!result?.result) throw new Error('Start playing a visible video on this page, then try again.');
+    const [result] = await chrome.scripting.executeScript({ target, files: ['source.js'] });
+    if (!result?.result) throw new Error('The video player changed while PiP was starting. Try again.');
   } catch (error) {
     if (session !== current) return;
-    if (!current.ready) helperNeedsSetup(current, '?helper=unavailable', 'Install or update the Mac helper.');
-    else stop(current, error.message);
+    stop(current, current.ready ? error.message : 'Install or update the Mac helper.');
+    return { error: statusMessage };
   }
+  return {};
+}
+
+// A regular click starts PiP. Open the menu only when the user asks for controls.
+chrome.action.onClicked.addListener(async (tab) => {
+  try {
+    if (session) {
+      stop(session);
+      return;
+    }
+    const { webVideoCaptureConsent, automaticPiP, preferredPiPMode } = await chrome.storage.local.get([
+      'webVideoCaptureConsent', 'automaticPiP', 'preferredPiPMode'
+    ]);
+    if (session) return;
+    const mode = webVideoCaptureConsent && preferredPiPMode !== 'browser' ? 'mac' : 'browser';
+    const result = await togglePiP(tab, { mode, automatic: automaticPiP === true });
+    if (mode === 'mac' && result?.error?.includes('Mac helper')) await openBrowserPiP(tab.id);
+  } catch (error) {
+    await badge('ERR', error.message);
+  }
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.create({ id: 'pip-controls', title: 'PiP controls and settings', contexts: ['action'] });
+});
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId !== 'pip-controls' || !Number.isInteger(tab?.id)) return;
+  try {
+    await chrome.action.setPopup({ tabId: tab.id, popup: 'setup.html' });
+    await chrome.action.openPopup?.({ windowId: tab.windowId });
+  } catch {
+    // Older browsers can open the assigned popup on the next toolbar click.
+  }
+});
+
+// Only the extension’s own menu can start or stop a capture session.
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.url !== chrome.runtime.getURL('setup.html')) return;
+  if (message.type === 'pip-status') {
+    respond({ state: session ? (session.automatic && !session.visible ? 'Auto armed' : 'Mac PiP') : null, error: statusMessage });
+    return;
+  }
+  if (message.type !== 'pip-toggle' || !['browser', 'mac', 'stop'].includes(message.mode)) return;
+  if (message.mode === 'stop') {
+    if (session) stop(session);
+    respond({});
+    return;
+  }
+  chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => {
+    if (tab?.id !== message.tabId) return { error: 'Return to the video tab and try again.' };
+    return togglePiP(tab, { ...message, automatic: message.automatic === true }).then(async (result) => {
+      if (!result?.error) await chrome.storage.local.set({ preferredPiPMode: message.mode });
+      return result;
+    });
+  }).then((result) => respond(result || {}), (error) => respond({ error: error.message }));
+  return true;
 });
 
 // The Mac app confirms each frame. If it stops replying, close the frozen player.
@@ -177,11 +278,18 @@ function watchForAck(current) {
 
 // Accept connections from the selected page and this session’s hidden page.
 chrome.runtime.onConnect.addListener((port) => {
+  if (port.sender?.url === chrome.runtime.getURL('setup.html') && /^settings:\d+$/.test(port.name)) {
+    const tabId = Number(port.name.split(':')[1]);
+    port.onDisconnect.addListener(() => {
+      void chrome.action.setPopup({ tabId, popup: '' }).catch(() => {});
+    });
+    return;
+  }
   const current = session;
   const source = current?.native && port.name === 'web-video' && port.sender?.tab?.id === current.tabId &&
-    port.sender?.frameId === 0 && port.sender.origin === current.origin && !current?.source;
+    port.sender?.frameId === 0 && port.sender.documentId === current.documentId && port.sender.origin === current.origin && !current?.source;
   const keepalive = port.name === `tab-keepalive:${current?.id}` && port.sender?.url === chrome.runtime.getURL('capture.html') &&
-    !current?.keepalive;
+    !current?.keepalive && (!current.automatic || current.visible);
   if (!current || (!source && !keepalive)) {
     port.disconnect();
     return;
@@ -211,7 +319,9 @@ chrome.runtime.onConnect.addListener((port) => {
   } else {
     current.keepalive = port;
   }
-  port.onDisconnect.addListener(() => stop(current));
+  port.onDisconnect.addListener(() => {
+    if (source || current.keepalive === port) stop(current);
+  });
 });
 
 // Stop when the original page changes or closes so the next page is never copied by accident.
@@ -239,9 +349,16 @@ async function refreshVisibility(windowId) {
     if (current.visible !== visible) {
       current.visible = visible;
       current.native.postMessage({ type: 'visibility', visible });
+      if (!visible) releaseKeepalive(current);
+    }
+    if (visible && !current.keepalive && !current.startingKeepalive) {
+      current.startingKeepalive = true;
+      void startKeepalive(current).catch((error) => {
+        if (session === current && current.visible) stop(current, error.message);
+      }).finally(() => { current.startingKeepalive = false; });
     }
     if (current.playing) {
-      await badge(visible ? 'ON' : 'AUTO', visible ? 'Stop floating video' : 'Auto PiP is ready. Click to stop.');
+      await badge(visible ? 'ON' : 'A', visible ? 'Stop floating video' : 'Auto PiP is ready. Click to stop.');
     }
   } catch {
     // Focus information can briefly disappear while a browser window closes.

@@ -22,6 +22,7 @@ jobs:
           for file in extension/*.js; do node --check "$file" || exit; done
           python3 -m json.tool extension/manifest.json > /dev/null
           bash -n mac/install.sh
+          bash -n mac/build-package.sh
           plutil -lint mac/Info.plist
       - name: Run regression tests
         run: node --test tests/*.test.mjs

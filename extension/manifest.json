@@ -1,11 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Brave Space PiP",
-  "version": "0.6.1",
-  "description": "Float a web video over macOS full-screen apps with a required Mac helper.",
+  "version": "0.9.3",
+  "description": "Float a web video in Brave. A separate Mac helper adds PiP over other full-screen apps.",
   "minimum_chrome_version": "116",
-  "permissions": ["activeTab", "scripting", "tabCapture", "offscreen", "nativeMessaging", "storage"],
-  "options_page": "setup.html",
+  "permissions": ["activeTab", "scripting", "tabCapture", "offscreen", "nativeMessaging", "storage", "contextMenus"],
   "background": {"service_worker": "worker.js"},
-  "action": {"default_title": "Start or stop floating video"}
+  "icons": {"16": "icons/icon-16.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png"},
+  "action": {
+    "default_title": "Toggle Picture-in-Picture",
+    "default_icon": {"16": "icons/toolbar-16.png", "32": "icons/toolbar-32.png"}
+  }
 }

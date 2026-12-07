@@ -2,20 +2,39 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Brave Space PiP setup</title>
+<title>Brave Space PiP</title>
 <link rel="stylesheet" href="setup.css">
 <main>
-  <h1>Brave Space PiP</h1>
-  <p id="helper-status" hidden role="status"></p>
-  <p>Requires macOS and a separately installed Mac helper.</p>
-  <p>When you start PiP on a web video, the extension reads video frames from that tab and any displayed captions on supported YouTube players. The frames go to the Mac helper on this computer for display. The extension and helper do not save recordings or upload frames. Audio stays in your browser.</p>
-  <p>Closing the floating window, closing the tab, or leaving the video stops capture.</p>
-  <p><a href="https://github.com/Soham360/Brave-PiP/releases">Get the Mac helper</a> · <a href="https://github.com/Soham360/Brave-PiP/blob/main/PRIVACY.md">Privacy policy</a></p>
-  <button id="allow" type="button">Allow local capture</button>
-  <p id="auto-setting" hidden>
-    <label><input type="checkbox" id="automatic"> Open PiP automatically when I leave the video tab</label><br>
-    Click the toolbar button once on a video to prepare it. PiP opens when you leave the tab or switch apps and hides when you return. The tab stays in capture mode until you stop PiP or leave the video.
-  </p>
-  <p id="next-step" hidden role="status">Return to a tab with a video and click the extension’s toolbar button to start PiP.</p>
+  <header>
+    <img src="icons/icon-48.png" alt="" width="44" height="44">
+    <div>
+      <h1>Brave Space PiP</h1>
+      <p id="status" role="status">Checking this tab…</p>
+    </div>
+  </header>
+  <label id="video-picker" hidden>Video to float
+    <select id="video"><option value="">Pick automatically</option></select>
+  </label>
+  <div class="modes">
+    <section class="mode" id="browser-mode">
+      <div class="mode-name"><h2>Browser PiP</h2><span class="default" hidden>Toolbar default</span></div>
+      <p>Brave’s floating player. Works right away with standard playback controls.</p>
+      <button id="browser" type="button">Open Browser PiP</button>
+    </section>
+    <section class="mode" id="mac-mode">
+      <div class="mode-name"><h2>Mac PiP</h2><span class="default" hidden>Toolbar default</span></div>
+      <p>Floats over other full-screen Mac apps. Adds captions and 10-second skip controls. The Mac helper displays the video locally.</p>
+      <label class="auto">
+        <input type="checkbox" id="automatic" aria-describedby="auto-help">
+        <span><strong>Open when I leave this tab</strong><span id="auto-help">Starts when you switch away. Brave keeps the selected tab rendering locally.</span></span>
+      </label>
+      <button id="mac" type="button">Allow and start Mac PiP</button>
+      <button id="stop" type="button" hidden>Stop Mac PiP</button>
+    </section>
+  </div>
+  <footer>
+    <a target="_blank" rel="noopener" href="https://github.com/Soham360/Brave-PiP/releases">Get Mac helper ↗</a>
+    <a target="_blank" rel="noopener" href="https://github.com/Soham360/Brave-PiP/blob/main/PRIVACY.md">Privacy</a>
+  </footer>
 </main>
 <script src="setup.js"></script>

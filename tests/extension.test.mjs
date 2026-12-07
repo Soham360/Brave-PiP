@@ -26,7 +26,7 @@ function workerHarness({ consent = true, protocolVersion = "1", autoReady = true
   const timers = new Set();
   const ui = { title: '', badge: '' };
   let streamRequest;
-  const setupTabs = [];
+
   let nextSessionId = 0;
   const chrome = {
     action: {
@@ -35,7 +35,9 @@ function workerHarness({ consent = true, protocolVersion = "1", autoReady = true
       async setBadgeText({ text }) { ui.badge = text; }
     },
     runtime: {
+      onInstalled: event(),
       onConnect: event(),
+      onMessage: event(),
       getURL: (path) => `chrome-extension://test/${path}`,
       getContexts: async () => [{}],
       connectNative: () => {
@@ -47,15 +49,16 @@ function workerHarness({ consent = true, protocolVersion = "1", autoReady = true
         return { ok: true };
       }
     },
-    storage: { local: { get: async () => ({ webVideoCaptureConsent: consent, automaticPiP }) } },
+    contextMenus: { onClicked: event(), create() {} },
+    storage: { local: { get: async () => ({ webVideoCaptureConsent: consent, automaticPiP }), set: async () => {} } },
     tabCapture: { getMediaStreamId: async () => 'mock-stream' },
-    scripting: { executeScript: async () => [{ result: true }] },
+    scripting: { executeScript: async () => [{ result: true, documentId: 'selected-document' }] },
     windows: { WINDOW_ID_NONE: -1, onFocusChanged: event(),
       getLastFocused: async () => ({ id: 4, focused: true }) },
-    tabs: { onActivated: event(), query: async () => [{ id: 17 }], onUpdated: event(), onRemoved: event(), create: async ({ url }) => { setupTabs.push(url); } }
+    tabs: { onActivated: event(), query: async () => [{ id: 17 }], onUpdated: event(), onRemoved: event(), create: async () => assert.fail('Setup must not open a browser tab') }
   };
 
-  load('worker.js', {
+  const context = vm.createContext({
     URL, chrome, crypto: { randomUUID: () => `test-${++nextSessionId}` },
     setTimeout(callback, delay) {
       const timer = { callback, delay };
@@ -65,14 +68,18 @@ function workerHarness({ consent = true, protocolVersion = "1", autoReady = true
     clearTimeout(timer) { timers.delete(timer); }
   });
 
-  return { chrome, native, timers, ui, setupTabs, get streamRequest() { return streamRequest; } };
+  load('worker.js', context);
+  const toolbarClick = chrome.action.onClicked.fire;
+  chrome.action.onClicked.fire = (tab) => context.togglePiP(tab, { mode: consent ? 'mac' : 'browser', automatic: automaticPiP });
+  return { chrome, native, timers, ui, toolbarClick, get streamRequest() { return streamRequest; } };
 }
 
 const watchTab = { id: 17, url: 'https://www.youtube.com/watch?v=example' };
-const sourceSender = { tab: { id: 17 }, frameId: 0, origin: 'https://www.youtube.com' };
+const sourceSender = { tab: { id: 17 }, frameId: 0, documentId: 'selected-document', origin: 'https://www.youtube.com' };
 
 test('playback seeks stay within live ranges and clamp at VOD endpoints', () => {
   const context = vm.createContext({ location: { origin: 'https://example.com' }, innerWidth: 800, innerHeight: 600, document: { querySelectorAll: () => [] } });
+  load('video.js', context);
   load('source.js', context);
   const ranges = [[100, 120], [135, 146]];
   const seekable = { length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] };
@@ -97,30 +104,87 @@ test('capture startup reports the actual browser failure', async () => {
   assert.equal(ui.title, 'Capture is already active');
 });
 
-test('the first click explains capture before opening the helper or requesting a stream', async () => {
-  const { chrome, setupTabs } = workerHarness({ consent: false });
+test('a fresh install opens browser PiP without helper or capture setup', async () => {
+  const { chrome, ui } = workerHarness({ consent: false });
   chrome.runtime.connectNative = () => assert.fail('The helper started before consent');
   chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started before consent');
+  chrome.scripting.executeScript = async ({ target, files }) => {
+    assert.equal(target.tabId, watchTab.id);
+    assert.deepEqual([...files], ['video.js', 'browser-pip.js']);
+    return [{ result: { ok: true } }];
+  };
   await chrome.action.onClicked.fire(watchTab);
-  assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html']);
+  assert.equal(ui.badge, '');
 });
 
-test('an outdated helper opens setup without starting capture', async () => {
-  const { chrome, setupTabs, ui } = workerHarness({ protocolVersion: '0' });
+test('browser PiP opens the supported video and closes an existing PiP window', async () => {
+  let opened = 0;
+  let closed = 0;
+  const eligible = { requestPictureInPicture: async () => { opened++; } };
+  const blocked = { disablePictureInPicture: true };
+  const document = {
+    pictureInPictureEnabled: true,
+    querySelectorAll: () => [blocked, eligible],
+    exitPictureInPicture: async () => { closed++; }
+  };
+  const context = {
+    takeVideoChoice: () => undefined,
+    document, innerWidth: 800, innerHeight: 600,
+    selectVideo(videos) {
+      assert.deepEqual([...videos], [eligible]);
+      return videos[0];
+    }
+  };
+  assert.equal((await load('browser-pip.js', context)).ok, true);
+  document.pictureInPictureElement = eligible;
+  assert.equal((await load('browser-pip.js', context)).ok, true);
+  assert.equal(opened, 1);
+  assert.equal(closed, 1);
+});
+
+test('an outdated helper reports an error without starting capture', async () => {
+  const { chrome, ui } = workerHarness({ protocolVersion: '0' });
   chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started before the helper was ready');
   await chrome.action.onClicked.fire(watchTab);
   assert.equal(ui.title, 'Update the Mac helper.');
-  assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html?helper=update']);
+
 });
 
-test('a missing helper opens setup without starting capture', async () => {
-  const { chrome, native, setupTabs } = workerHarness({ autoReady: false });
+test('a missing helper reports an error without starting capture', async () => {
+  const { chrome, native, ui } = workerHarness({ autoReady: false });
   chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started before the helper was ready');
   const opening = chrome.action.onClicked.fire(watchTab);
   await new Promise((resolve) => setImmediate(resolve));
   native.onDisconnect.fire();
   await opening;
-  assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html?helper=unavailable']);
+  assert.equal(ui.title, 'Install or update the Mac helper.');
+});
+
+test('only the toolbar menu can send setup commands and only for its active tab', async () => {
+  const { chrome } = workerHarness();
+  const request = { type: 'pip-toggle', mode: 'browser', tabId: watchTab.id };
+  const sender = { url: 'chrome-extension://test/setup.html' };
+  const send = (message) => new Promise((resolve) => chrome.runtime.onMessage.fire(message, sender, resolve));
+  assert.equal(chrome.runtime.onMessage.fire(request, { url: watchTab.url }, assert.fail), undefined);
+  assert.match((await send({ ...request, tabId: 18 })).error, /Return to the video tab/);
+  chrome.tabs.query = async () => [watchTab];
+  chrome.scripting.executeScript = async ({ files }) => {
+    assert.equal(files.at(-1), 'browser-pip.js');
+    return [{ result: { ok: true } }];
+  };
+  assert.equal((await send(request)).ok, true);
+});
+
+test('standard captions ignore chapters and work without YouTube markup', () => {
+  const context = vm.createContext({
+    location: { origin: 'https://example.com' }, innerWidth: 800, innerHeight: 600,
+    document: { querySelectorAll: () => [] }
+  });
+  load('video.js', context);
+  load('source.js', context);
+  const captions = { kind: 'captions' };
+  const subtitles = { kind: 'subtitles' };
+  assert.deepEqual([...context.captionTracks([{ kind: 'chapters' }, captions, subtitles])], [captions, subtitles]);
 });
 
 test('cancel during the helper check prevents the video from starting', async () => {
@@ -180,7 +244,7 @@ test('caption command performs one click in the active player and skips unavaila
         document: { querySelector: () => button }
       });
     }
-    return [{ result: true }];
+    return [{ result: true, documentId: 'selected-document' }];
   };
   await chrome.action.onClicked.fire(watchTab);
   native.onMessage.fire({ type: 'captions' });
@@ -211,6 +275,7 @@ test('return to Brave activates the original tab and focuses its current window'
 test('feed selection prefers visible playing video and ignores hidden or ended clips', () => {
   const context = vm.createContext({ location: { origin: 'https://example.com' },
     innerWidth: 800, innerHeight: 600, document: { querySelectorAll: () => [] } });
+  load('video.js', context);
   load('source.js', context);
   function visible(right, attributes = {}) {
     return { videoWidth: 640, requestVideoFrameCallback() {},
@@ -231,10 +296,10 @@ test('a non-YouTube player can connect only from its selected tab and origin', a
     const { chrome, native } = workerHarness();
     const tab = { id: 9, url: origin + '/video' };
     await chrome.action.onClicked.fire(tab);
-    const wrong = port('web-video', { tab: { id: 9 }, frameId: 0, origin: 'https://example.com' });
+    const wrong = port('web-video', { tab: { id: 9 }, frameId: 0, documentId: 'selected-document', origin: 'https://example.com' });
     chrome.runtime.onConnect.fire(wrong);
     assert.equal(wrong.disconnected, true);
-    const source = port('web-video', { tab: { id: 9 }, frameId: 0, origin });
+    const source = port('web-video', { tab: { id: 9 }, frameId: 0, documentId: 'selected-document', origin });
     chrome.runtime.onConnect.fire(source);
     assert.equal(source.messages[0].type, 'ready');
     source.onMessage.fire({ type: 'frame', jpeg: 'AQID' });
@@ -251,7 +316,8 @@ test('automatic PiP hides on the source tab and appears on tab and window switch
   native.onMessage.fire({ type: 'ack' });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   await settle();
-  assert.equal(ui.badge, 'AUTO');
+  assert.equal(ui.badge, 'A');
+  assert.match(ui.title, /Auto PiP is ready/);
   activeTab = 23;
   chrome.tabs.onActivated.fire();
   await settle();
@@ -269,11 +335,46 @@ test('automatic PiP hides on the source tab and appears on tab and window switch
   assert.equal(native.messages.at(-1).visible, false);
 });
 
+test('automatic PiP captures only after leaving the source tab and releases it on return', async () => {
+  const { chrome, native, ui } = workerHarness({ automaticPiP: true });
+  let activeTab = watchTab.id;
+  let captureCount = 0;
+  let keepalive;
+  chrome.tabs.query = async () => [{ id: activeTab }];
+  chrome.tabCapture.getMediaStreamId = async () => {
+    assert.notEqual(activeTab, watchTab.id);
+    captureCount++;
+    return 'mock-stream';
+  };
+  chrome.runtime.sendMessage = async ({ id }) => {
+    keepalive = port(`tab-keepalive:${id}`, { url: 'chrome-extension://test/capture.html' });
+    chrome.runtime.onConnect.fire(keepalive);
+    return { ok: true };
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await chrome.action.onClicked.fire(watchTab);
+  native.onMessage.fire({ type: 'ack' });
+  await settle();
+  assert.equal(captureCount, 0);
+  activeTab = 23;
+  chrome.tabs.onActivated.fire();
+  await settle();
+  assert.equal(captureCount, 1);
+  assert.equal(keepalive.disconnected, undefined);
+  activeTab = watchTab.id;
+  chrome.tabs.onActivated.fire();
+  await settle();
+  assert.equal(keepalive.disconnected, true);
+  keepalive.onDisconnect.fire();
+  assert.equal(native.disconnected, undefined);
+  assert.equal(ui.badge, 'A');
+});
+
 test('automatic PiP requires a helper that can hide the window', async () => {
-  const { chrome, setupTabs } = workerHarness({ automaticPiP: true, visibilityControl: '0' });
+  const { chrome, ui } = workerHarness({ automaticPiP: true, visibilityControl: '0' });
   chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started with an incompatible helper');
   await chrome.action.onClicked.fire(watchTab);
-  assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html?helper=update']);
+  assert.equal(ui.title, 'Update the Mac helper.');
 });
 
 test('the tab keepalive uses the source display size without capturing audio', async () => {
@@ -295,4 +396,72 @@ test('the tab keepalive uses the source display size without capturing audio', a
   assert.equal(constraints.video.mandatory.maxWidth, 1470);
   assert.equal(constraints.video.mandatory.maxHeight, 956);
   assert.equal(constraints.video.mandatory.maxFrameRate, 5);
+});
+
+test('Mac PiP selects the video before tab capture changes the viewport', async () => {
+  const { chrome } = workerHarness();
+  let selected = false;
+  chrome.scripting.executeScript = async ({ files }) => {
+    if (files?.includes('select-source.js')) selected = true;
+    return [{ result: true, documentId: 'selected-document' }];
+  };
+  chrome.tabCapture.getMediaStreamId = async () => {
+    assert.equal(selected, true);
+    return 'mock-stream';
+  };
+  await chrome.action.onClicked.fire(watchTab);
+  assert.equal(selected, true);
+});
+
+test('YouTube source selection finds a playing video outside the player container', () => {
+  const video = {
+    isConnected: true, videoWidth: 640, requestVideoFrameCallback() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 640, bottom: 360 })
+  };
+  const context = vm.createContext({
+    location: { origin: 'https://www.youtube.com', pathname: '/watch' },
+    innerWidth: 800, innerHeight: 600,
+    document: {
+      querySelector: () => ({ querySelectorAll: () => [] }),
+      querySelectorAll: () => [video]
+    }
+  });
+  load('video.js', context);
+  assert.equal(load('select-source.js', context), true);
+  assert.equal(context.spacePiPSource, video);
+});
+
+test('a normal toolbar click opens browser PiP on a fresh install without opening the menu', async () => {
+  const { chrome, toolbarClick } = workerHarness({ consent: false });
+  const injected = [];
+  chrome.runtime.connectNative = () => assert.fail('Basic PiP must work without a helper');
+  chrome.scripting.executeScript = async ({ files }) => {
+    injected.push(...files);
+    return [{ result: { ok: true } }];
+  };
+  await toolbarClick(watchTab);
+  assert.deepEqual(injected, ['video.js', 'browser-pip.js']);
+});
+
+test('the toolbar remembers Browser PiP even after the user has approved Mac capture', async () => {
+  const { chrome, toolbarClick } = workerHarness();
+  chrome.storage.local.get = async () => ({ webVideoCaptureConsent: true, preferredPiPMode: 'browser' });
+  chrome.runtime.connectNative = () => assert.fail('Browser PiP should be the preferred mode');
+  let opened = false;
+  chrome.scripting.executeScript = async ({ files }) => {
+    opened = files.includes('browser-pip.js');
+    return [{ result: { ok: true } }];
+  };
+  await toolbarClick(watchTab);
+  assert.equal(opened, true);
+});
+
+test('a replacement document on the same origin cannot join the existing capture', async () => {
+  const { chrome } = workerHarness();
+  await chrome.action.onClicked.fire(watchTab);
+  const replacement = port('web-video', {
+    tab: { id: watchTab.id }, frameId: 0, documentId: 'replacement', origin: 'https://www.youtube.com'
+  });
+  chrome.runtime.onConnect.fire(replacement);
+  assert.equal(replacement.disconnected, true);
 });

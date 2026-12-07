@@ -23,39 +23,25 @@ function seekVideo(video, offset) {
   video.currentTime = direction > 0 ? ranges.end(ranges.length - 1) : ranges.start(0);
 }
 
-// Choose a visible playing video first. This keeps feed previews from winning over the video you opened.
-function selectVideo(videos, viewportWidth, viewportHeight) {
-  let selected;
-  let selectedRank = -1;
-  let selectedArea = 0;
-  for (const video of videos) {
-    if (!video.videoWidth || !video.requestVideoFrameCallback || video.ended ||
-        video.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) continue;
-    const bounds = video.getBoundingClientRect();
-    const width = Math.max(0, Math.min(bounds.right, viewportWidth) - Math.max(bounds.left, 0));
-    const height = Math.max(0, Math.min(bounds.bottom, viewportHeight) - Math.max(bounds.top, 0));
-    const area = width * height;
-    if (!area) continue;
-    const rank = video.paused ? 0 : video.muted ? 1 : 2;
-    if (rank > selectedRank || (rank === selectedRank && area > selectedArea)) {
-      selected = video;
-      selectedRank = rank;
-      selectedArea = area;
-    }
-  }
-  return selected;
+// Metadata and chapter tracks are not time-synced dialogue for the viewer.
+function captionTracks(tracks) {
+  return Array.from(tracks || []).filter((track) => ['captions', 'subtitles'].includes(track.kind));
 }
 
 // This script runs only inside the tab selected by the user.
 ;(() => {
   const isYouTube = location.origin === 'https://www.youtube.com' && location.pathname === '/watch';
   const player = isYouTube ? document.querySelector('#movie_player') : null;
-  const video = selectVideo((player || document).querySelectorAll('video'), innerWidth, innerHeight);
+  const selected = globalThis.spacePiPSource;
+  delete globalThis.spacePiPSource;
+  const video = selected?.isConnected && !selected.ended
+    ? selected : findPageVideo(player, document, innerWidth, innerHeight);
   if (!video) return;
 
-  const port = chrome.runtime.connect({ name: 'web-video' });
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { alpha: false });
+  if (!context) return;
+  const port = chrome.runtime.connect({ name: 'web-video' });
   let active = true;
   let ready = false;
   let encoding = false;
@@ -64,15 +50,46 @@ function selectVideo(videos, viewportWidth, viewportHeight) {
   let reportedState;
   const captionButton = () => player?.querySelector('.ytp-subtitles-button');
   let observedButton = null;
-  let captionsEnabled = false;
-  let redrawCaptions = false;
-  const captionObserver = new MutationObserver(() => {
+  const originalTrackModes = new Map();
+  const observedTracks = new Set();
+
+  function refreshCaptions() {
     reportState();
     if (video.paused && video.readyState >= 2) {
       redrawCaptions = true;
       paintFrame();
     }
-  });
+  }
+
+  function syncTracks() {
+    const current = new Set(captionTracks(video.textTracks));
+    for (const track of observedTracks) {
+      if (!current.has(track)) {
+        track.removeEventListener('cuechange', refreshCaptions);
+        observedTracks.delete(track);
+      }
+    }
+    for (const track of current) {
+      track.addEventListener('cuechange', refreshCaptions);
+      observedTracks.add(track);
+    }
+    refreshCaptions();
+  }
+
+  function toggleTrackCaptions() {
+    const tracks = captionTracks(video.textTracks);
+    const enabled = tracks.filter((track) => track.mode !== 'disabled');
+    for (const track of enabled.length ? enabled : tracks.slice(0, 1)) {
+      const previous = originalTrackModes.get(track);
+      const original = previous?.applied === track.mode ? previous.original : track.mode;
+      track.mode = enabled.length ? 'disabled' : 'showing';
+      originalTrackModes.set(track, { original, applied: track.mode });
+    }
+    refreshCaptions();
+  }
+  let captionsEnabled = false;
+  let redrawCaptions = false;
+  const captionObserver = new MutationObserver(refreshCaptions);
 
   // YouTube can replace its controls while a video plays. Watch whichever button is current.
   function observeCaptionButton() {
@@ -92,8 +109,9 @@ function selectVideo(videos, viewportWidth, viewportHeight) {
     if (!active || !ready) return;
     const paused = video.paused;
     const ccButton = observeCaptionButton();
-    const captionsAvailable = Boolean(ccButton && !ccButton.disabled && ccButton.getAttribute('aria-disabled') !== 'true');
-    const captions = ccButton?.getAttribute('aria-pressed') === 'true';
+    const tracks = isYouTube ? [] : captionTracks(video.textTracks);
+    const captionsAvailable = tracks.length > 0 || Boolean(ccButton && !ccButton.disabled && ccButton.getAttribute('aria-disabled') !== 'true');
+    const captions = tracks.some((track) => track.mode !== 'disabled') || ccButton?.getAttribute('aria-pressed') === 'true';
     captionsEnabled = captions;
     const key = `${paused}/${captions}/${captionsAvailable}`;
     if (key === reportedState) return;
@@ -104,8 +122,11 @@ function selectVideo(videos, viewportWidth, viewportHeight) {
   // Captions sit on top of the web video. Draw the words into our copy of the picture.
   function drawCaptions(width, height) {
     if (!captionsEnabled) return;
-    const windows = player.querySelectorAll('.caption-window');
-    const text = Array.from(windows, (window) => window.innerText.trim()).filter(Boolean).join('\n');
+    const linesToDraw = isYouTube
+      ? Array.from(player?.querySelectorAll('.caption-window') || [], (window) => window.innerText.trim())
+      : captionTracks(video.textTracks).flatMap((track) =>
+        Array.from(track.activeCues || [], (cue) => cue.getCueAsHTML?.().textContent || cue.text || ''));
+    const text = linesToDraw.filter(Boolean).join('\n');
     if (!text) return;
 
     const fontSize = Math.max(10, Math.round(Math.min(height * 0.055, width * 0.075)));
@@ -223,6 +244,9 @@ function selectVideo(videos, viewportWidth, viewportHeight) {
           pending = Math.max(0, pending - 1);
           if (redrawCaptions) paintFrame();
           break;
+        case 'captions':
+          if (!isYouTube) toggleTrackCaptions();
+          break;
         case 'toggle':
           if (video.paused) await video.play();
           else video.pause();
@@ -245,10 +269,25 @@ function selectVideo(videos, viewportWidth, viewportHeight) {
     video.cancelVideoFrameCallback(callback);
     captionObserver.disconnect();
     playerObserver.disconnect();
+    if (!isYouTube) {
+      video.textTracks.removeEventListener('addtrack', syncTracks);
+      video.textTracks.removeEventListener('removetrack', syncTracks);
+      video.textTracks.removeEventListener('change', refreshCaptions);
+      for (const track of observedTracks) track.removeEventListener('cuechange', refreshCaptions);
+      for (const [track, { original, applied }] of originalTrackModes) {
+        if (track.mode === applied) track.mode = original;
+      }
+    }
     video.removeEventListener('play', reportState);
     video.removeEventListener('pause', reportState);
     video.removeEventListener('ended', reportState);
   });
+  if (!isYouTube) {
+    video.textTracks.addEventListener('addtrack', syncTracks);
+    video.textTracks.addEventListener('removetrack', syncTracks);
+    video.textTracks.addEventListener('change', refreshCaptions);
+    syncTracks();
+  }
   video.addEventListener('play', reportState);
   video.addEventListener('pause', reportState);
   video.addEventListener('ended', reportState);
