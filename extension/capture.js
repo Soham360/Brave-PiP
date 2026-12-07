@@ -10,11 +10,16 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     stream?.getTracks().forEach((track) => track.stop());
   });
   // We only need the stream to keep the tab awake. Audio still plays in Brave.
+  const { width, height } = message.display || {};
+  const size = Number.isInteger(width) && Number.isInteger(height) &&
+    width > 0 && width <= 8192 && height > 0 && height <= 8192
+    ? { minWidth: width, maxWidth: width, minHeight: height, maxHeight: height }
+    : {};
   navigator.mediaDevices.getUserMedia({
     audio: false,
     video: { mandatory: {
       chromeMediaSource: 'tab', chromeMediaSourceId: message.streamId,
-      maxWidth: 320, maxHeight: 240, maxFrameRate: 5
+      ...size, maxFrameRate: 5
     } }
   }).then((result) => {
     stream = result;

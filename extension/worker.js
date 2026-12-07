@@ -148,12 +148,17 @@ chrome.action.onClicked.addListener(async (tab) => {
     current.timeout = setTimeout(() => stop(current, 'No video frames arrived from the selected tab.'), 10000);
     await ensureOffscreen();
     if (session !== current) return;
+    // Older Chromium builds use this capture size to lay out full-screen web videos.
+    const [{ result: display }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id }, func: () => ({ width: screen.width, height: screen.height })
+    });
+    if (session !== current) return;
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
     if (session !== current) return;
 
     // The capture keeps the tab drawing when another app is in front.
     // A separate script reads the actual video frames.
-    const response = await chrome.runtime.sendMessage({ type: 'keep-tab-active', streamId, id: current.id });
+    const response = await chrome.runtime.sendMessage({ type: 'keep-tab-active', streamId, id: current.id, display });
     if (session !== current) return;
     if (!response?.ok) throw new Error(response?.error || 'Could not keep the selected tab active.');
     const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['source.js'] });

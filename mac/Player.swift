@@ -115,7 +115,7 @@ final class VideoView: NSImageView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let window, !window.styleMask.contains(.fullScreen) else {
+        guard let window, !fillsScreen else {
             super.mouseDown(with: event)
             return
         }
@@ -129,22 +129,13 @@ final class VideoView: NSImageView {
     }
 }
 
-// Show the controls when the pointer enters the video and hide them when it leaves.
-final class HoverView: NSView {
-    var hoverChanged: ((Bool) -> Void)?
-    private var area: NSTrackingArea?
+// Escape restores the original floating window size.
+final class PlayerPanel: NSPanel {
+    var restoreExpanded: (() -> Bool)?
 
-    override func updateTrackingAreas() {
-        if let area { removeTrackingArea(area) }
-        let tracking = NSTrackingArea(rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
-        addTrackingArea(tracking)
-        area = tracking
-        super.updateTrackingAreas()
+    override func cancelOperation(_ sender: Any?) {
+        if restoreExpanded?() != true { super.cancelOperation(sender) }
     }
-
-    override func mouseEntered(with event: NSEvent) { hoverChanged?(true) }
-    override func mouseExited(with event: NSEvent) { hoverChanged?(false) }
 }
 
 @MainActor
@@ -155,12 +146,14 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var captionsButton: NSButton!
     private var videoAspect: CGSize = .zero
     private var wantsVisible = true
-    private var fullscreenTransition = false
+    private var restoredFrame: NSRect?
+    private var hoverTimer: Timer?
+    private var hovering: Bool?
     // These Mac settings let the window float above other apps, including full-screen apps.
     private let floatingBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary
     ]
-    private let panel = NSPanel(
+    private let panel = PlayerPanel(
         contentRect: NSRect(x: 0, y: 0, width: 400, height: 225),
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
         backing: .buffered, defer: false
@@ -173,7 +166,13 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.isMovableByWindowBackground = true
         let green = panel.standardWindowButton(.zoomButton)
         green?.target = self
-        green?.action = #selector(toggleFullScreen)
+        green?.action = #selector(toggleExpanded)
+        green?.toolTip = "Expand or restore PiP"
+        panel.restoreExpanded = { [weak self] in
+            guard let self, self.restoredFrame != nil else { return false }
+            self.toggleExpanded()
+            return true
+        }
         green?.isEnabled = true
         panel.delegate = self
         panel.level = .floating
@@ -183,6 +182,15 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.backgroundColor = .black
         imageView.imageScaling = .scaleProportionallyUpOrDown
         installControls()
+        // Track the whole window, including the title bar, so moving to a window button keeps it visible.
+        let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.setHover(self.panel.isVisible && self.panel.frame.contains(NSEvent.mouseLocation))
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hoverTimer = timer
         if let screen = NSScreen.main {
             panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - panel.frame.width - 24,
                                          y: screen.visibleFrame.minY + 24))
@@ -216,7 +224,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // Put the buttons over the video so they take up no space when hidden.
     private func installControls() {
-        let content = HoverView()
+        let content = NSView()
         playbackButton = makeButton("pause.fill", label: "Pause", action: #selector(togglePlayback))
         captionsButton = makeButton("captions.bubble", label: "Turn captions on", action: #selector(toggleCaptions))
         captionsButton.isEnabled = false
@@ -237,7 +245,6 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bar.layer?.cornerRadius = 12
         bar.layer?.masksToBounds = true
         bar.isHidden = true
-        content.hoverChanged = { [weak self] isInside in self?.setHover(isInside) }
         setHover(false)
 
         panel.contentView = content
@@ -262,6 +269,8 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func setHover(_ hovering: Bool) {
+        guard self.hovering != hovering else { return }
+        self.hovering = hovering
         controlsBar.isHidden = !hovering
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             panel.standardWindowButton(kind)?.isHidden = !hovering
@@ -270,7 +279,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func setVisible(_ visible: Bool) {
         wantsVisible = visible
-        guard !fullscreenTransition, !panel.styleMask.contains(.fullScreen) else { return }
+        guard restoredFrame == nil else { return }
         if !visible {
             panel.orderOut(nil)
             setHover(false)
@@ -305,35 +314,20 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func forward() { control("forward-10") }
     @objc private func returnToBrave() { control("return-to-tab") }
 
-    // When this player goes full screen itself, it temporarily becomes a normal full-screen window.
-    @objc private func toggleFullScreen() {
-        guard !fullscreenTransition else { return }
-        fullscreenTransition = true
-        if !panel.styleMask.contains(.fullScreen) {
+    // Expand in the current Space. AppKit’s native full-screen exit can crash this floating panel.
+    @objc private func toggleExpanded() {
+        if let original = restoredFrame {
+            restoredFrame = nil
+            imageView.fillsScreen = false
+            panel.setFrame(original, display: true)
+            panel.contentAspectRatio = videoAspect
+            setVisible(wantsVisible)
+        } else if let screen = panel.screen {
+            restoredFrame = panel.frame
             panel.contentAspectRatio = .zero
-            panel.collectionBehavior = [.fullScreenPrimary]
-            panel.level = .normal
+            imageView.fillsScreen = true
+            panel.setFrame(screen.visibleFrame, display: true)
         }
-        panel.toggleFullScreen(nil)
-    }
-
-    func windowDidEnterFullScreen(_ notification: Notification) {
-        fullscreenTransition = false
-        imageView.fillsScreen = true
-        setHover(false)
-    }
-
-    func windowDidExitFullScreen(_ notification: Notification) {
-        fullscreenTransition = false
-        imageView.fillsScreen = false
-        panel.contentAspectRatio = videoAspect
-        panel.collectionBehavior = floatingBehavior
-        panel.level = .floating
-        setVisible(wantsVisible)
-    }
-
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
-        windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
     }
 
     private func updateControls(from frame: Frame) {
@@ -362,11 +356,11 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let pixelSize = image.size
         if pixelSize != videoAspect, pixelSize.width > 0, pixelSize.height > 0 {
             videoAspect = pixelSize
-            if !fullscreenTransition && !panel.styleMask.contains(.fullScreen) { panel.contentAspectRatio = pixelSize }
+            if restoredFrame == nil { panel.contentAspectRatio = pixelSize }
             let aspect = pixelSize.width / pixelSize.height
             panel.contentMinSize = NSSize(width: max(225, 100 * aspect),
                                           height: max(100, 225 / aspect))
-            if !fullscreenTransition && !panel.styleMask.contains(.fullScreen) {
+            if restoredFrame == nil {
                 let width = first ? min(400, 420 * aspect) : panel.contentView?.bounds.width ?? 400
                 let constrained = max(width, panel.contentMinSize.width)
                 panel.setContentSize(NSSize(width: constrained, height: constrained / aspect))
@@ -377,6 +371,7 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        hoverTimer?.invalidate()
         try? send("closed")
         NSApp.terminate(nil)
     }

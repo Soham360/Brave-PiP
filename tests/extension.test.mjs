@@ -275,3 +275,24 @@ test('automatic PiP requires a helper that can hide the window', async () => {
   await chrome.action.onClicked.fire(watchTab);
   assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html?helper=update']);
 });
+
+test('the tab keepalive uses the source display size without capturing audio', async () => {
+  const onMessage = event();
+  let constraints;
+  const chrome = { runtime: { id: 'test', onMessage, connect: () => port('capture') } };
+  load('capture.js', { chrome, navigator: { mediaDevices: {
+    async getUserMedia(options) {
+      constraints = options;
+      return { getVideoTracks: () => [{}] };
+    }
+  } } });
+  const response = await new Promise((resolve) => {
+    onMessage.fire({ type: 'keep-tab-active', id: 'session', streamId: 'video',
+      display: { width: 1470, height: 956 } }, { id: 'test' }, resolve);
+  });
+  assert.equal(response.ok, true);
+  assert.equal(constraints.audio, false);
+  assert.equal(constraints.video.mandatory.maxWidth, 1470);
+  assert.equal(constraints.video.mandatory.maxHeight, 956);
+  assert.equal(constraints.video.mandatory.maxFrameRate, 5);
+});
