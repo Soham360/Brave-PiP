@@ -21,7 +21,7 @@ function port(name, sender = {}) {
 }
 
 // These stand-ins let us test browser events without opening Brave.
-function workerHarness({ consent = true, protocolVersion = "1", autoReady = true } = {}) {
+function workerHarness({ consent = true, protocolVersion = "1", autoReady = true, automaticPiP = false, visibilityControl = "1" } = {}) {
   const native = port('native');
   const timers = new Set();
   const ui = { title: '', badge: '' };
@@ -39,7 +39,7 @@ function workerHarness({ consent = true, protocolVersion = "1", autoReady = true
       getURL: (path) => `chrome-extension://test/${path}`,
       getContexts: async () => [{}],
       connectNative: () => {
-        if (autoReady) queueMicrotask(() => native.onMessage.fire({ type: 'ready', protocolVersion }));
+        if (autoReady) queueMicrotask(() => native.onMessage.fire({ type: 'ready', protocolVersion, visibilityControl }));
         return native;
       },
       sendMessage: async (message) => {
@@ -47,10 +47,12 @@ function workerHarness({ consent = true, protocolVersion = "1", autoReady = true
         return { ok: true };
       }
     },
-    storage: { local: { get: async () => ({ webVideoCaptureConsent: consent }) } },
+    storage: { local: { get: async () => ({ webVideoCaptureConsent: consent, automaticPiP }) } },
     tabCapture: { getMediaStreamId: async () => 'mock-stream' },
     scripting: { executeScript: async () => [{ result: true }] },
-    tabs: { onUpdated: event(), onRemoved: event(), create: async ({ url }) => { setupTabs.push(url); } }
+    windows: { WINDOW_ID_NONE: -1, onFocusChanged: event(),
+      getLastFocused: async () => ({ id: 4, focused: true }) },
+    tabs: { onActivated: event(), query: async () => [{ id: 17 }], onUpdated: event(), onRemoved: event(), create: async ({ url }) => { setupTabs.push(url); } }
   };
 
   load('worker.js', {
@@ -238,4 +240,38 @@ test('a non-YouTube player can connect only from its selected tab and origin', a
     source.onMessage.fire({ type: 'frame', jpeg: 'AQID' });
     assert.equal(native.messages[0].jpeg, 'AQID');
   }
+});
+
+test('automatic PiP hides on the source tab and appears on tab and window switches', async () => {
+  const { chrome, native, ui } = workerHarness({ automaticPiP: true });
+  let activeTab = watchTab.id;
+  chrome.tabs.query = async () => [{ id: activeTab }];
+  await chrome.action.onClicked.fire(watchTab);
+  assert.equal(native.messages.at(-1).visible, false);
+  native.onMessage.fire({ type: 'ack' });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await settle();
+  assert.equal(ui.badge, 'AUTO');
+  activeTab = 23;
+  chrome.tabs.onActivated.fire();
+  await settle();
+  assert.equal(native.messages.at(-1).visible, true);
+  assert.equal(ui.badge, 'ON');
+  activeTab = watchTab.id;
+  chrome.tabs.onActivated.fire();
+  await settle();
+  assert.equal(native.messages.at(-1).visible, false);
+  chrome.windows.onFocusChanged.fire(-1);
+  await settle();
+  assert.equal(native.messages.at(-1).visible, true);
+  chrome.windows.onFocusChanged.fire(4);
+  await settle();
+  assert.equal(native.messages.at(-1).visible, false);
+});
+
+test('automatic PiP requires a helper that can hide the window', async () => {
+  const { chrome, setupTabs } = workerHarness({ automaticPiP: true, visibilityControl: '0' });
+  chrome.tabCapture.getMediaStreamId = () => assert.fail('Capture started with an incompatible helper');
+  await chrome.action.onClicked.fire(watchTab);
+  assert.deepEqual(setupTabs, ['chrome-extension://test/setup.html?helper=update']);
 });

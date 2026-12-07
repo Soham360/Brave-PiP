@@ -57,7 +57,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     stop(session);
     return;
   }
-  const { webVideoCaptureConsent } = await chrome.storage.local.get('webVideoCaptureConsent');
+  const { webVideoCaptureConsent, automaticPiP } = await chrome.storage.local.get(['webVideoCaptureConsent', 'automaticPiP']);
   if (webVideoCaptureConsent !== true) {
     await showSetup('');
     return;
@@ -71,7 +71,7 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 
   // Remember which tab owns the window so controls never affect another video.
-  const current = { tabId: tab.id, pendingFrames: 0, origin: page.origin, youtube: page.origin === 'https://www.youtube.com' && page.pathname === '/watch', id: crypto.randomUUID() };
+  const current = { tabId: tab.id, automatic: automaticPiP === true, pendingFrames: 0, origin: page.origin, youtube: page.origin === 'https://www.youtube.com' && page.pathname === '/watch', id: crypto.randomUUID() };
   session = current;
   try {
     const native = chrome.runtime.connectNative(host);
@@ -92,10 +92,14 @@ chrome.action.onClicked.addListener(async (tab) => {
     native.onMessage.addListener((message) => {
       if (session !== current) return;
       if (message.type === 'ready' && !current.ready) {
-        if (message.protocolVersion !== '1') {
+        if (message.protocolVersion !== '1' || (current.automatic && message.visibilityControl !== '1')) {
           helperNeedsSetup(current, '?helper=update', 'Update the Mac helper.');
         } else {
           current.ready = true;
+          if (current.automatic) {
+            current.visible = false;
+            native.postMessage({ type: 'visibility', visible: false });
+          }
           current.finishHandshake(true);
         }
         return;
@@ -132,7 +136,8 @@ chrome.action.onClicked.addListener(async (tab) => {
         if (!current.playing) {
           current.playing = true;
           clearTimeout(current.timeout);
-          void badge('ON', 'Stop floating video');
+          if (current.automatic) void refreshVisibility();
+          else void badge('ON', 'Stop floating video');
         }
       }
       current.source?.postMessage(message);
@@ -212,3 +217,31 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (session?.tabId === tabId) stop(session);
 });
+
+// Auto mode keeps the selected session ready while the source tab is in front.
+async function refreshVisibility(windowId) {
+  const current = session;
+  if (!current?.automatic || !current.ready) return;
+  const revision = (current.focusRevision || 0) + 1;
+  current.focusRevision = revision;
+  try {
+    const window = windowId === chrome.windows.WINDOW_ID_NONE
+      ? null : await chrome.windows.getLastFocused();
+    const [tab] = window?.focused
+      ? await chrome.tabs.query({ active: true, windowId: window.id }) : [];
+    if (session !== current || revision !== current.focusRevision) return;
+    const visible = tab?.id !== current.tabId;
+    if (current.visible !== visible) {
+      current.visible = visible;
+      current.native.postMessage({ type: 'visibility', visible });
+    }
+    if (current.playing) {
+      await badge(visible ? 'ON' : 'AUTO', visible ? 'Stop floating video' : 'Auto PiP is ready. Click to stop.');
+    }
+  } catch {
+    // Focus information can briefly disappear while a browser window closes.
+  }
+}
+
+chrome.tabs.onActivated.addListener(() => void refreshVisibility());
+chrome.windows.onFocusChanged.addListener((windowId) => void refreshVisibility(windowId));

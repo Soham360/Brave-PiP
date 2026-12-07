@@ -14,9 +14,13 @@ You need Brave for macOS 13 or later and the Xcode command-line tools. The helpe
    ```
 
 3. Play a video on an HTTPS page and wait for the player to load. Click **Brave Space PiP** in the extension menu or pin it to the toolbar. On first use, read the setup screen, choose **Allow local capture**, and click the toolbar button again. Switch to any full-screen Mac app.
-4. Hover over the video to reveal play/pause and the 10-second seek buttons. Drag any window edge or corner to resize the panel at the video’s aspect ratio. Use the captions button to toggle YouTube captions when available. **Return to Brave** closes the panel and focuses the original tab. Drag the video to snap the panel to the nearest corner. Hold Command while starting the drag to place it freely. Use the standard Mac window buttons to close, minimize, or enter full screen. Click the extension again to stop. If the helper is missing or out of date, the extension opens setup with a download link. For other problems, hover over **ERR** on the toolbar to read the error. If Brave cannot find the helper just after installation, restart the browser and retry.
+4. Hover over the video to reveal playback controls and the Mac window buttons. Drag any window edge or corner to resize the panel at the video’s aspect ratio. Use the captions button to toggle YouTube captions when available. **Return to Brave** closes the panel and focuses the original tab. Drag the video to snap the panel to the nearest corner. Hold Command while starting the drag to place it freely. Use the Mac window buttons to close, minimize, or enter full screen. In full screen, the player fills the display and may crop the outer edges to preserve the video’s proportions. Click the extension again to stop. If the helper is missing or out of date, the extension opens setup with a download link. For other problems, hover over **ERR** on the toolbar to read the error. If Brave cannot find the helper just after installation, restart the browser and retry.
 
 The installer places the locally signed helper in `~/Applications` and registers its exact extension ID under the Chrome-compatible per-user Native Messaging directory that Brave uses on macOS. The helper does not need to be launched separately.
+
+## Automatic PiP
+
+Open the extension’s **Options** and enable **Open PiP automatically when I leave the video tab**. Click the toolbar button once on the video and wait for **AUTO**. The window opens when you switch tabs, browser windows, or apps, and hides when you return. Click the toolbar button again to stop the session. For another video, click its toolbar button to prepare it. Auto PiP requires the updated Mac helper.
 
 ## Build the Web Store helper installer
 

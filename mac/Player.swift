@@ -10,6 +10,7 @@ struct Frame: Decodable {
     let paused: Bool?
     let captions: Bool?
     let captionsAvailable: Bool?
+    let visible: Bool?
 }
 
 let maxFrameBytes = 512 * 1024
@@ -35,7 +36,7 @@ func readFrame(from input: FileHandle) throws -> Frame? {
     guard (1...maxFrameBytes).contains(length),
           let payload = try readExactly(length, from: input) else { return nil }
     let frame = try JSONDecoder().decode(Frame.self, from: payload)
-    guard frame.type == "frame" || frame.type == "state" else { return nil }
+    guard frame.type == "frame" || frame.type == "state" || frame.type == "visibility" else { return nil }
     return frame
 }
 
@@ -56,9 +57,10 @@ func decodeVideoFrame(_ data: Data) -> NSImage? {
 // Keep button commands and frame replies from getting mixed together on the way back to Brave.
 let outputLock = NSLock()
 
-func send(_ type: String, protocolVersion: String? = nil) throws {
+func send(_ type: String, protocolVersion: String? = nil, visibilityControl: String? = nil) throws {
     var message = ["type": type]
     message["protocolVersion"] = protocolVersion
+    message["visibilityControl"] = visibilityControl
     let data = try JSONEncoder().encode(message)
     var size = UInt32(data.count).littleEndian
     var packet = withUnsafeBytes(of: &size) { Data($0) }
@@ -84,8 +86,28 @@ func cornerOrigin(for frame: NSRect, in visibleFrame: NSRect) -> NSPoint {
                    y: frame.midY < visibleFrame.midY ? bottom : top)
 }
 
+// Scale up without stretching. A screen with a different shape crops the outer edges.
+func fullscreenVideoRect(image: NSSize, in bounds: NSRect) -> NSRect {
+    guard image.width > 0, image.height > 0 else { return bounds }
+    let scale = max(bounds.width / image.width, bounds.height / image.height)
+    let size = NSSize(width: image.width * scale, height: image.height * scale)
+    return NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                  width: size.width, height: size.height)
+}
+
 // Let the window decide how big the video should be, regardless of the picture’s original size.
 final class VideoView: NSImageView {
+    var fillsScreen = false { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard fillsScreen, let image else { return super.draw(dirtyRect) }
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: bounds).addClip()
+        image.draw(in: fullscreenVideoRect(image: image.size, in: bounds), from: .zero,
+                   operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override var intrinsicContentSize: NSSize {
@@ -132,6 +154,8 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var playbackButton: NSButton!
     private var captionsButton: NSButton!
     private var videoAspect: CGSize = .zero
+    private var wantsVisible = true
+    private var fullscreenTransition = false
     // These Mac settings let the window float above other apps, including full-screen apps.
     private let floatingBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary
@@ -167,8 +191,14 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Read and decode frames away from the main thread so the window stays responsive.
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try send("ready", protocolVersion: "1")
+                try send("ready", protocolVersion: "1", visibilityControl: "1")
                 while let frame = try readFrame(from: .standardInput) {
+                    if frame.type == "visibility" {
+                        if let visible = frame.visible {
+                            DispatchQueue.main.sync { self.setVisible(visible) }
+                        }
+                        continue
+                    }
                     if frame.type == "state" {
                         DispatchQueue.main.async { self.updateControls(from: frame) }
                         continue
@@ -207,7 +237,8 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bar.layer?.cornerRadius = 12
         bar.layer?.masksToBounds = true
         bar.isHidden = true
-        content.hoverChanged = { [weak bar] isInside in bar?.isHidden = !isInside }
+        content.hoverChanged = { [weak self] isInside in self?.setHover(isInside) }
+        setHover(false)
 
         panel.contentView = content
         content.addSubview(imageView)
@@ -228,6 +259,24 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
             controls.topAnchor.constraint(equalTo: bar.topAnchor, constant: 6),
             controls.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -6)
         ])
+    }
+
+    private func setHover(_ hovering: Bool) {
+        controlsBar.isHidden = !hovering
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            panel.standardWindowButton(kind)?.isHidden = !hovering
+        }
+    }
+
+    private func setVisible(_ visible: Bool) {
+        wantsVisible = visible
+        guard !fullscreenTransition, !panel.styleMask.contains(.fullScreen) else { return }
+        if !visible {
+            panel.orderOut(nil)
+            setHover(false)
+        } else if imageView.image != nil && !panel.isVisible && !panel.isMiniaturized {
+            panel.orderFrontRegardless()
+        }
     }
 
     private func makeButton(_ icon: String, label: String, action: Selector) -> NSButton {
@@ -258,16 +307,29 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // When this player goes full screen itself, it temporarily becomes a normal full-screen window.
     @objc private func toggleFullScreen() {
+        guard !fullscreenTransition else { return }
+        fullscreenTransition = true
         if !panel.styleMask.contains(.fullScreen) {
+            panel.contentAspectRatio = .zero
             panel.collectionBehavior = [.fullScreenPrimary]
             panel.level = .normal
         }
         panel.toggleFullScreen(nil)
     }
 
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        fullscreenTransition = false
+        imageView.fillsScreen = true
+        setHover(false)
+    }
+
     func windowDidExitFullScreen(_ notification: Notification) {
+        fullscreenTransition = false
+        imageView.fillsScreen = false
+        panel.contentAspectRatio = videoAspect
         panel.collectionBehavior = floatingBehavior
         panel.level = .floating
+        setVisible(wantsVisible)
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
@@ -300,18 +362,18 @@ final class Player: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let pixelSize = image.size
         if pixelSize != videoAspect, pixelSize.width > 0, pixelSize.height > 0 {
             videoAspect = pixelSize
-            panel.contentAspectRatio = pixelSize
+            if !fullscreenTransition && !panel.styleMask.contains(.fullScreen) { panel.contentAspectRatio = pixelSize }
             let aspect = pixelSize.width / pixelSize.height
             panel.contentMinSize = NSSize(width: max(225, 100 * aspect),
                                           height: max(100, 225 / aspect))
-            if !panel.styleMask.contains(.fullScreen) {
+            if !fullscreenTransition && !panel.styleMask.contains(.fullScreen) {
                 let width = first ? min(400, 420 * aspect) : panel.contentView?.bounds.width ?? 400
                 let constrained = max(width, panel.contentMinSize.width)
                 panel.setContentSize(NSSize(width: constrained, height: constrained / aspect))
             }
         }
         imageView.image = image
-        if first { panel.orderFrontRegardless() }
+        if first && wantsVisible { panel.orderFrontRegardless() }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -339,6 +401,9 @@ func checkProtocol() throws {
                              in: screen) == NSPoint(x: 884, y: 734))
     precondition(cornerOrigin(for: NSRect(x: 100, y: 50, width: 200, height: 100),
                              in: screen) == NSPoint(x: 116, y: 66))
+    let fill = fullscreenVideoRect(image: NSSize(width: 400, height: 225),
+                                   in: NSRect(x: 0, y: 0, width: 1600, height: 1000))
+    precondition(abs(fill.width - 16000.0 / 9) < 0.001 && abs(fill.height - 1000) < 0.001 && fill.midX == 800)
     print("Native message framing and window placement checks passed.")
 }
 
