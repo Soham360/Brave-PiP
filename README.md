@@ -1,5 +1,7 @@
 # Brave Space PiP
 
+[Install Brave Space PiP from the Chrome Web Store](https://chromewebstore.google.com/detail/brave-space-pip/pdcaknncmhfoopokjgkakglkomoolcgb)
+
 Brave Space PiP keeps a web video tab playing in Brave with its existing Shields settings. Click the toolbar icon to toggle PiP. Right-click and choose **PiP controls and settings** to pick a mode or video. Audio comes from the original Brave tab.
 
 ## Use without a Mac helper
